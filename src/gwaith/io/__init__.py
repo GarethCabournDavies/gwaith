@@ -20,7 +20,11 @@ from .hdf5 import (
 )
 
 from .mojito import (
+    is_mojito_l1,
+    load_mojito_tdis,
+    read_mojito_attrs,
     write_mojito_orbits,
+    write_mojito_residual,
     write_mojito_tdis,
 )
 
@@ -31,11 +35,15 @@ __all__ = [
     "add_data_output_args",
     "add_signal_input_args",
     "get_format_from_filename",
+    "is_mojito_l1",
+    "load_mojito_tdis",
+    "read_mojito_attrs",
     "load_frequencyseries",
     "load_timeseries",
     "resolve_filenames_datasets",
     "write_frequencyseries",
     "write_mojito_orbits",
+    "write_mojito_residual",
     "write_mojito_tdis",
     "write_timeseries",
 ]

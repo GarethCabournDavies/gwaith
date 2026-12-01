@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import shlex
 from pathlib import Path
@@ -9,6 +10,8 @@ from typing import Any
 
 from .helpers import make_file_uid, make_node_uid, register_file, register_node
 from .types import GwaithFile, GwaithNode, GwaithStream, GwaithWorkflow
+
+logger = logging.getLogger("gwaith.workflow.generator")
 
 _GLOBAL_SECTIONS = {"workflow", "executables", "default_resources"}
 _INFRA_SECTIONS = {"processor", "subtraction", "noise"}
@@ -343,6 +346,13 @@ def _parse_config(
                 noise_cfg.get("options", {}).get("output-dataset")
                 or _DEFAULT_PSD_DATASET
             ),
+            # CLI flag (without leading dashes) through which signal fits
+            # receive the latest noise estimate; None disables the hand-off.
+            "signal_arg": (
+                str(noise_cfg.get("signal-arg", noise_cfg.get("signal_arg"))).lstrip("-")
+                if noise_cfg.get("signal-arg", noise_cfg.get("signal_arg"))
+                else None
+            ),
         },
     }
 
@@ -475,6 +485,20 @@ def build_workflow_graph(
             else:
                 prior_uid = None
 
+            # Signal fits use the noise estimate of the most recent completed
+            # round; round 0 has none and the fit uses its own default noise.
+            noise_input_uid = (
+                final_noise_uid
+                if cfg["noise"]["enabled"] and cfg["noise"]["signal_arg"]
+                else None
+            )
+            if noise_input_uid:
+                logger.debug(
+                    "Stream %s round %d uses noise estimate %s",
+                    stream_uid, round_index, noise_input_uid,
+                )
+                fit_node.uses.append(noise_input_uid)
+
             likelihood_path = str(
                 round_dir / f"{round_tag}_{stream_uid}_likelihood.yaml"
             )
@@ -489,6 +513,13 @@ def build_workflow_graph(
             command = [stream_cfg["executable"], *_data_file_args(input_file)]
             if prior_uid:
                 command.extend(["--priors", files[prior_uid].local_path])
+            if noise_input_uid:
+                command.extend(
+                    [
+                        f"--{cfg['noise']['signal_arg']}",
+                        files[noise_input_uid].local_path,
+                    ]
+                )
             command.extend(
                 _build_cli_args(
                     stream_cfg["options"],

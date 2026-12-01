@@ -11,8 +11,11 @@ from gwaith.io import (
     add_data_input_args,
     add_data_output_args,
     add_signal_input_args,
+    is_mojito_l1,
+    load_mojito_tdis,
     load_timeseries,
     resolve_filenames_datasets,
+    write_mojito_residual,
     write_timeseries,
 )
 from gwaith.subtraction import subtract_signals
@@ -37,9 +40,12 @@ def main(argv: list[str] | None = None) -> int:
     add_data_output_args(parser)
     parser.add_argument(
         "--channels",
-        nargs='+',
+        nargs="+",
+        action="extend",
         required=True,
-        help="Data channels to perform the subtraction",
+        help="Data channels to perform the subtraction. For Mojito L1 input "
+        "these are TDI channel names (any of X Y Z A E T). Repeated flags "
+        "accumulate.",
     )
     parser.add_argument(
         "--no-overwrite",
@@ -54,25 +60,42 @@ def main(argv: list[str] | None = None) -> int:
 
 
     try:
-        logger.info("Loading data from %s", args.data)
-        data_ts = {
-            channel: load_timeseries(args.data, dataset=channel)
-            for channel in args.channels
-        }
+        mojito_input = is_mojito_l1(args.data)
+        logger.info(
+            "Loading data from %s (%s format)",
+            args.data, "Mojito L1" if mojito_input else "GWAITH HDF5",
+        )
+        if mojito_input:
+            data_ts = load_mojito_tdis(args.data, args.channels)
+        else:
+            data_ts = {
+                channel: load_timeseries(args.data, dataset=channel)
+                for channel in args.channels
+            }
 
         signals = []
         for sig_file in args.signal_files:
             logger.info("Loading signal from %s", sig_file)
-            signals.append(
-                {
-                    channel: load_timeseries(sig_file, dataset=channel)
-                    for channel in args.channels
-                }
-            )
+            if is_mojito_l1(sig_file):
+                signals.append(load_mojito_tdis(sig_file, args.channels))
+            else:
+                signals.append(
+                    {
+                        channel: load_timeseries(sig_file, dataset=channel)
+                        for channel in args.channels
+                    }
+                )
 
         residual = subtract_signals(data_ts, signals, channels=args.channels)
 
         logger.info("Writing residual to %s", args.output)
+        if mojito_input:
+            write_mojito_residual(
+                args.data,
+                args.output,
+                {channel: residual[channel] for channel in args.channels},
+            )
+            return 0
         for channel in args.channels:
             logger.info("Channel %s", channel)
             write_timeseries(
