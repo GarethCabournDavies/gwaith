@@ -241,11 +241,13 @@ def render(
     long: bool = False,
     hide_pending: bool = False,
     all_rounds: bool = False,
+    summary_only: bool = False,
 ) -> str:
     """Render the job table and per-round summary as text.
 
     The table lists the active round only (see :func:`active_round`) unless
-    ``all_rounds``; the summary always covers every round.
+    ``all_rounds``, and is left out with ``summary_only``; the summary always
+    covers every round.
     """
     shown = statuses if long else [
         s for s in statuses if s.state in (PENDING, RUNNING, FAILED)
@@ -257,7 +259,7 @@ def render(
     if hide_pending:
         shown = [s for s in shown if s.state != PENDING]
     lines: list[str] = []
-    if shown:
+    if shown and not summary_only:
         rows = [[
             s.job.job_id if s.job else "-",
             s.state,

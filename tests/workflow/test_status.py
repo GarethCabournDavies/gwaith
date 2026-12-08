@@ -202,3 +202,16 @@ def test_final_nodes_listed_once_all_rounds_finish(tmp_path):
     queued = [_job("51", "finalize_consolidate_params", "RUNNING", tmp_path)]
     statuses, rounds = node_statuses(tmp_path, queued, [])
     assert "finalize_consolidate_params" in render(statuses, rounds)
+
+
+def test_summary_only_omits_job_table(tmp_path):
+    _export(tmp_path)
+    queued = [_job("61", "mbhb_fit_round_000", "RUNNING", tmp_path)]
+    statuses, rounds = node_statuses(tmp_path, queued, [])
+    full = render(statuses, rounds)
+    text = render(statuses, rounds, summary_only=True)
+    assert "JOBID" in full and "JOBID" not in text
+    assert "mbhb_fit_round_000" not in text
+    assert text.splitlines()[0].split()[0] == "ROUND"
+    assert text.splitlines()[-1] == full.splitlines()[-1]
+    assert text.splitlines()[-1].startswith("Round 1 of 2")

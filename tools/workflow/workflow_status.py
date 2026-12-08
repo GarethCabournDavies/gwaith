@@ -37,6 +37,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--all-rounds", action="store_true",
                         help="List nodes from every round, not only the first "
                              "unfinished one")
+    parser.add_argument("--summary", action="store_true",
+                        help="Show only the per-round summary and the "
+                             "\"Round X of Y\" line, without the job list")
     parser.add_argument("--hide-pending", action="store_true",
                         help="Leave pending nodes out of the job list (still counted "
                              "in the summary)")
@@ -67,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
             queued = history = None
         statuses, rounds = node_statuses(args.workflow_dir, queued, history)
         text = render(statuses, rounds, long=args.long, hide_pending=args.hide_pending,
-                      all_rounds=args.all_rounds)
+                      all_rounds=args.all_rounds, summary_only=args.summary)
         if args.watch:
             # Clear the terminal and redraw, like ``watch``.
             sys.stdout.write("\033[2J\033[H")
