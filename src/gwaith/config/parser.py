@@ -14,7 +14,7 @@ from .yaml_config import load_yaml_data
 
 logger = logging.getLogger("gwaith.config.parser")
 
-_DEFAULT_SECTION_KEYS = ("workflow", "executables", "default_resources")
+_DEFAULT_SECTION_KEYS = ("workflow", "executables", "default_resources", "slurm")
 _CONFIG_RELATIVE_PREFIX = "file:"
 
 

@@ -7,19 +7,25 @@ from pathlib import Path
 
 from .bash_exporter import GwaithBashExporter
 from .exporter import GwaithExporter, GwaithExportResult
+from .slurm_exporter import GwaithSlurmExporter
 
 _EXPORTER_ENV_VAR = "GWAITH_EXPORTER"
 
 
-def get_exporter(name: str | None = None) -> GwaithExporter:
+def get_exporter(
+    name: str | None = None, options: dict | None = None
+) -> GwaithExporter:
     """Return the configured workflow exporter.
 
     The exporter can be selected with `name` or the `GWAITH_EXPORTER`
-    environment variable. Bash is the default for now.
+    environment variable. Bash is the default. `options` configures
+    exporters that take settings (the `slurm` configuration section).
     """
     exporter_name = (name or os.getenv(_EXPORTER_ENV_VAR, "bash")).strip().lower()
     if exporter_name in {"bash", "shell", "default"}:
         return GwaithBashExporter()
+    if exporter_name == "slurm":
+        return GwaithSlurmExporter(options)
     raise ValueError(f"Unknown workflow exporter: {exporter_name}")
 
 

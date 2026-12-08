@@ -49,7 +49,10 @@ def main(argv: list[str] | None = None) -> int:
 
     # Export workflow to disk
     logger.info("Exporting workflow")
-    exporter = get_exporter(args.exporter)
+    config_data = config_parser.data
+    exporter_options = dict(config_data.get("slurm") or {})
+    exporter_options.setdefault("default_resources", config_data.get("default_resources"))
+    exporter = get_exporter(args.exporter, exporter_options)
     workflow = output_workflow(workflow, exporter=exporter)
 
     logger.info("Workflow created in: %s", workflow.workflow_dir)

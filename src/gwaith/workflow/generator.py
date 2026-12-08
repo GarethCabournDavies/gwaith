@@ -13,7 +13,7 @@ from .types import GwaithFile, GwaithNode, GwaithStream, GwaithWorkflow
 
 logger = logging.getLogger("gwaith.workflow.generator")
 
-_GLOBAL_SECTIONS = {"workflow", "executables", "default_resources"}
+_GLOBAL_SECTIONS = {"workflow", "executables", "default_resources", "slurm"}
 _INFRA_SECTIONS = {"processor", "subtraction", "noise"}
 _ROUND_TAG_TEMPLATE = "round_{round_index:03d}"
 _DEFAULT_DATASET = "data"

@@ -114,8 +114,28 @@ def _round_tag(round_index: int) -> str:
     return _ROUND_TAG_TEMPLATE.format(round_index=int(round_index))
 
 
+_STATE_MARKERS = r"""# Node state markers, read by gwaith_status whichever runner executes this
+# script: <script>.running while it runs, then <script>.done on success or
+# <script>.failed (containing the exit code) on failure.
+_gwaith_marker="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+rm -f "${_gwaith_marker}.done" "${_gwaith_marker}.failed"
+date +%s > "${_gwaith_marker}.running"
+_gwaith_finish() {
+    local rc=$?
+    rm -f "${_gwaith_marker}.running"
+    if [[ $rc -eq 0 ]]; then
+        date +%s > "${_gwaith_marker}.done"
+    else
+        echo "$rc" > "${_gwaith_marker}.failed"
+    fi
+}
+trap _gwaith_finish EXIT
+
+"""
+
+
 def _script_header() -> str:
-    return "#!/usr/bin/env bash\nset -euo pipefail\n\n"
+    return "#!/usr/bin/env bash\nset -euo pipefail\n\n" + _STATE_MARKERS
 
 
 def _write_executable(path: Path, content: str) -> None:
