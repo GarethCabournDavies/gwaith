@@ -1,9 +1,11 @@
 """Show the status of an exported GWAITH workflow.
 
 Node states come from the markers node scripts write (running, done,
-failed), whichever runner executed them. Lists running and failed nodes
-(every node with ``--long``), then a per-round summary and a "Round X of Y"
-line. ``--slurm`` adds queued jobs and jobs killed before recording a result.
+failed), whichever runner executed them. Lists the pending, running and
+failed nodes of the first unfinished round (every node with ``--long``,
+every round with ``--all-rounds``), then a per-round summary and a
+"Round X of Y" line. ``--slurm`` adds queued jobs and jobs killed before
+recording a result.
 """
 
 import argparse
@@ -30,7 +32,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Exported workflow directory (default: submitdir)",
     )
     parser.add_argument("-l", "--long", action="store_true",
-                        help="List every node, not only pending, running and failed ones")
+                        help="List every node of the listed rounds, not only pending, "
+                             "running and failed ones")
+    parser.add_argument("--all-rounds", action="store_true",
+                        help="List nodes from every round, not only the first "
+                             "unfinished one")
+    parser.add_argument("--hide-pending", action="store_true",
+                        help="Leave pending nodes out of the job list (still counted "
+                             "in the summary)")
     parser.add_argument("-w", "--watch", type=float, metavar="SECONDS",
                         help="Refresh every SECONDS until interrupted")
     slurm = parser.add_argument_group("Slurm")
@@ -57,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             queued = history = None
         statuses, rounds = node_statuses(args.workflow_dir, queued, history)
-        text = render(statuses, rounds, long=args.long)
+        text = render(statuses, rounds, long=args.long, hide_pending=args.hide_pending,
+                      all_rounds=args.all_rounds)
         if args.watch:
             # Clear the terminal and redraw, like ``watch``.
             sys.stdout.write("\033[2J\033[H")

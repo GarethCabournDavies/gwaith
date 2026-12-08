@@ -81,7 +81,7 @@ def test_render_long_lists_every_node_and_reports_success(tmp_path):
     for script in scripts.values():
         Path(f"{script}.done").touch()
     statuses, rounds = node_statuses(tmp_path, [], [])
-    text = render(statuses, rounds, long=True)
+    text = render(statuses, rounds, long=True, all_rounds=True)
     assert all(name in text for name in scripts)
     assert text.splitlines()[-1].startswith("Round 2 of 2")
     assert "Workflow: Success" in text
@@ -162,3 +162,43 @@ def test_cli_uses_markers_by_default_and_slurm_on_request(tmp_path, monkeypatch,
     assert workflow_status.main([str(tmp_path), "--slurm"]) == 0
     assert calls == ["squeue", "sacct"]
     assert "noise_round_000" in capsys.readouterr().out
+
+
+def test_hide_pending_keeps_pending_in_summary(tmp_path):
+    _export(tmp_path)
+    queued = [
+        _job("31", "mbhb_fit_round_000", "RUNNING", tmp_path),
+        _job("32", "noise_round_000", "PENDING", tmp_path, "Priority"),
+    ]
+    statuses, rounds = node_statuses(tmp_path, queued, [])
+    text = render(statuses, rounds, hide_pending=True)
+    assert "mbhb_fit_round_000" in text
+    assert "noise_round_000" not in text
+    summary = next(line.split() for line in text.splitlines() if line.startswith("000"))
+    assert summary[2] == "1"  # PEND column
+
+
+def test_table_shows_only_first_unfinished_round(tmp_path):
+    _export(tmp_path, rounds=3)
+    queued = [
+        _job("41", "mbhb_fit_round_000", "RUNNING", tmp_path),
+        _job("42", "mbhb_fit_round_001", "PENDING", tmp_path, "Dependency"),
+    ]
+    statuses, rounds = node_statuses(tmp_path, queued, [])
+    text = render(statuses, rounds)
+    assert "mbhb_fit_round_000" in text
+    assert "mbhb_fit_round_001" not in text
+    assert "mbhb_fit_round_001" in render(statuses, rounds, all_rounds=True)
+    # The summary still covers round 1.
+    summary = next(line.split() for line in text.splitlines() if line.startswith("001"))
+    assert summary[2] == "1"  # PEND column
+
+
+def test_final_nodes_listed_once_all_rounds_finish(tmp_path):
+    scripts = _export(tmp_path)
+    for name, script in scripts.items():
+        if not name.startswith("finalize"):
+            Path(f"{script}.done").touch()
+    queued = [_job("51", "finalize_consolidate_params", "RUNNING", tmp_path)]
+    statuses, rounds = node_statuses(tmp_path, queued, [])
+    assert "finalize_consolidate_params" in render(statuses, rounds)

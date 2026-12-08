@@ -202,6 +202,17 @@ def current_round(statuses: list[NodeStatus], rounds: int) -> int:
     return rounds
 
 
+def active_round(statuses: list[NodeStatus], rounds: int) -> int | None:
+    """Return the 0-based index of the first unfinished round.
+
+    ``None`` means every round is finished, so the final nodes are active.
+    """
+    for round_index in range(rounds):
+        if any(s.state != DONE for s in statuses if s.round_index == round_index):
+            return round_index
+    return None
+
+
 def workflow_state(statuses: list[NodeStatus]) -> str:
     """Summarise the whole workflow in one word."""
     states = {status.state for status in statuses}
@@ -224,11 +235,27 @@ def _table(header: list[str], rows: list[list[str]]) -> list[str]:
     return lines
 
 
-def render(statuses: list[NodeStatus], rounds: int, long: bool = False) -> str:
-    """Render the job table and per-round summary as text."""
+def render(
+    statuses: list[NodeStatus],
+    rounds: int,
+    long: bool = False,
+    hide_pending: bool = False,
+    all_rounds: bool = False,
+) -> str:
+    """Render the job table and per-round summary as text.
+
+    The table lists the active round only (see :func:`active_round`) unless
+    ``all_rounds``; the summary always covers every round.
+    """
     shown = statuses if long else [
         s for s in statuses if s.state in (PENDING, RUNNING, FAILED)
     ]
+    if not all_rounds:
+        active = active_round(statuses, rounds)
+        shown = [s for s in shown if s.round_index == active]
+    # Pending nodes still count in the summary when left out of the table.
+    if hide_pending:
+        shown = [s for s in shown if s.state != PENDING]
     lines: list[str] = []
     if shown:
         rows = [[
