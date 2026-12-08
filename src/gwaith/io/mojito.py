@@ -1,7 +1,9 @@
 """Mojito L1 output helpers for GWAITH.
 
-This module provides support for writing incomplete Mojito L1 files using the
-mojito writer API. It exposes separate helpers for TDI and orbit-only output.
+This module reads and writes TDI-only and orbit-only Mojito L1 files with the
+mojito reader and writer APIs. Files written here keep the root attributes
+(``pipeline_name``, ``laser_frequency``, ``lolipops_version``) of their source
+so that ``mojito.reader.MojitoL1File`` can open them.
 """
 
 import logging
@@ -51,15 +53,143 @@ class _MojitoTDIData:
                 setattr(self, attr_name, _series_to_array(value))
 
 
-def write_mojito_tdis(ts_map, filepath):
+MOJITO_ROOT_ATTRS = ("pipeline_name", "laser_frequency", "lolipops_version")
+
+logger = logging.getLogger("gwaith.io.mojito")
+
+
+def is_mojito_l1(filepath):
+    """Return True if *filepath* is an HDF5 file holding a Mojito ``tdis`` group."""
+    import h5py
+
+    try:
+        with h5py.File(filepath, "r") as handle:
+            return "tdis" in handle
+    except OSError:
+        return False
+
+
+def read_mojito_attrs(filepath):
+    """Return the Mojito root attributes stored in *filepath*."""
+    import h5py
+
+    with h5py.File(filepath, "r") as handle:
+        return {
+            name: handle.attrs[name].item()
+            if hasattr(handle.attrs[name], "item")
+            else handle.attrs[name]
+            for name in MOJITO_ROOT_ATTRS
+            if name in handle.attrs
+        }
+
+
+def load_mojito_tdis(filepath, channels):
+    """Load TDI channels from one Mojito L1 file, or the sum of several.
+
+    Parameters
+    ----------
+    filepath:
+        Path, or list of paths whose TDI data are summed by the mojito reader.
+    channels:
+        Channel names among A, E, T, X, Y, Z.
+
+    Returns
+    -------
+    dict
+        Mapping from channel name to TimeSeries on the file's time sampling.
+    """
+    import numpy as np
+    from mojito.reader import MojitoL1File
+
+    from gwaith.types import TimeSeries
+
+    unknown = [channel for channel in channels if channel not in _CHANNEL_ATTR_MAP]
+    if unknown:
+        raise ValueError(
+            f"Unknown Mojito TDI channels {unknown}; "
+            f"expected a subset of {sorted(_CHANNEL_ATTR_MAP)}"
+        )
+    with MojitoL1File(filepath) as mojito_file:
+        tdis = mojito_file.tdis
+        sampling = tdis.time_sampling
+        logger.debug(
+            "Reading Mojito TDI %s with t0=%s dt=%s size=%s",
+            channels, sampling.t0, sampling.dt, sampling.size,
+        )
+        return {
+            channel: TimeSeries(
+                np.asarray(getattr(tdis, _CHANNEL_ATTR_MAP[channel])[:]),
+                epoch=float(sampling.t0),
+                delta_t=float(sampling.dt),
+            )
+            for channel in channels
+        }
+
+
+# Mojito TDI dataset name for each channel label.
+_CHANNEL_DATASET_MAP = {label: attr.upper() for label, attr in _CHANNEL_ATTR_MAP.items()}
+
+
+def write_mojito_residual(source, filepath, residual_map):
+    """Write a residual as a copy of a Mojito L1 file with replaced TDI channels.
+
+    The output keeps every group and attribute of *source* (light travel
+    times, orbits, metadata), so it can be read wherever the source can.
+    TDI datasets for the channels in *residual_map* are overwritten. Other
+    TDI observables (e.g. the eta links or unsubtracted channels) would still
+    contain the subtracted signals, so they are removed; quality flags and
+    the sampling group are kept.
+
+    Parameters
+    ----------
+    source:
+        Mojito L1 file the residual was computed from.
+    filepath:
+        Output HDF5 file path.
+    residual_map:
+        Mapping from channel label (A,E,T,X,Y,Z) to TimeSeries.
+    """
+    import shutil
+
+    import h5py
+    import numpy as np
+
+    shutil.copyfile(source, filepath)
+    replaced = {_CHANNEL_DATASET_MAP[label] for label in residual_map}
+    with h5py.File(filepath, "r+") as handle:
+        tdis = handle["tdis"]
+        for label, series in residual_map.items():
+            name = _CHANNEL_DATASET_MAP[label]
+            values = np.asarray(_series_to_array(series))
+            if tdis[name].shape != values.shape:
+                raise ValueError(
+                    f"Residual {label} has shape {values.shape}, expected "
+                    f"{tdis[name].shape} from {source}"
+                )
+            logger.debug("Replacing tdis/%s in %s", name, filepath)
+            tdis[name][...] = values
+        for name in list(tdis.keys()):
+            if name == "sampling" or name.endswith("_flags") or name in replaced:
+                continue
+            logger.debug("Removing unsubtracted tdis/%s from %s", name, filepath)
+            del tdis[name]
+
+
+def write_mojito_tdis(ts_map, filepath, attrs=None):
     """Write a TDI-only Mojito L1 file.
 
     Parameters
     ----------
     ts_map:
-        Mapping from channel names (X,Y,Z) to TimeSeries objects.
+        Mapping from channel names (A,E,T,X,Y,Z) to TimeSeries objects.
+        Channels not in the mapping are created as empty datasets.
     filepath:
         Output HDF5 file path.
+    attrs:
+        Mojito root attributes (``pipeline_name``, ``laser_frequency``,
+        ``lolipops_version``), usually from :func:`read_mojito_attrs` on the
+        source file. They are required for ``MojitoL1File`` to read the TDI
+        group back.
     """
     # Load the optional backend only when writing Mojito data.
     from mojito import writer
@@ -99,6 +229,9 @@ def write_mojito_tdis(ts_map, filepath):
         with silence_logger("mojito.writer"):
             writer.create_tdis(mojito_file, time_sampling, data=data_object)
         root = mojito_file.files[0]
+        for name, value in (attrs or {}).items():
+            logger.debug("Setting Mojito root attribute %s=%s", name, value)
+            root.attrs[name] = value
         root.attrs["epoch"] = first_epoch
         root.attrs["delta_t"] = first_delta_t
 

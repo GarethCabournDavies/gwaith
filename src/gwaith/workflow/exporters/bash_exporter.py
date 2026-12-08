@@ -201,14 +201,25 @@ class GwaithBashExporter(GwaithExporter):
         self, workflow_graph: GwaithWorkflow, workflow_dir: Path
     ) -> dict[str, str]:
         script_paths: dict[str, str] = {}
+        file_by_uid = _file_lookup(workflow_graph)
         for node in workflow_graph.nodes:
             if node.round_index is None:
                 script_dir = workflow_dir / "final" / "scripts"
             else:
                 script_dir = workflow_dir / _round_tag(node.round_index) / "scripts"
             script_path = script_dir / f"{_safe_name(node.name)}.sh"
+            # Create the directories the node writes into before running it.
+            output_dirs = sorted(
+                {
+                    str(Path(file_by_uid[uid].local_path).parent)
+                    for uid in node.produces
+                    if uid in file_by_uid
+                }
+            )
+            mkdir = _render_command(["mkdir", "-p", *output_dirs]) if output_dirs else ""
             _write_executable(
-                script_path, _script_header() + _render_command(node.command)
+                script_path,
+                _script_header() + mkdir + _render_command(node.command),
             )
             script_paths[node.uid] = str(script_path)
         return script_paths
