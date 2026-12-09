@@ -485,7 +485,9 @@ def build_workflow_graph(
             "the round-0 noise estimate is not passed to any fit"
         )
 
-    def add_noise_node(round_index: int | None, data_uid: str, output_path: Path) -> str:
+    def add_noise_node(
+        round_index: int | None, data_uid: str, output_path: Path, name: str | None = None
+    ) -> str:
         """Add a noise node fitting *data_uid*; return the noise file UID."""
         label = "final" if round_index is None else _round_tag(round_index)
         node_uid = make_node_uid("noise", round_index, "estimate_psd")
@@ -494,7 +496,7 @@ def build_workflow_graph(
             uid=node_uid,
             round_index=round_index,
             stream_uid="noise",
-            name=f"noise_{label}",
+            name=name or f"noise_{label}",
             resources=cfg["noise"]["resources"],
             subworkflow=_subworkflow_for(cfg["noise"]["subworkflow"], str(output_path)),
         )
@@ -545,9 +547,16 @@ def build_workflow_graph(
         noise_node_uid: str | None = None
         fit_noise_uid = final_noise_uid
         if cfg["noise"]["enabled"]:
-            noise_uid = add_noise_node(
-                round_index, noise_data_uid, round_dir / "noise.hdf"
-            )
+            if round_index == 0 and cfg["noise"]["initial"]:
+                # Round-0 fits need this estimate before they start.
+                noise_uid = add_noise_node(
+                    0, noise_data_uid, round_dir / "initial_noise.hdf",
+                    name=f"initial_noise_{round_tag}",
+                )
+            else:
+                noise_uid = add_noise_node(
+                    round_index, noise_data_uid, round_dir / "noise.hdf"
+                )
             noise_node_uid = files[noise_uid].produced_by
             if round_index == 0 and cfg["noise"]["initial"]:
                 fit_noise_uid = noise_uid

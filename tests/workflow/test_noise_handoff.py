@@ -99,9 +99,11 @@ def test_initial_noise_feeds_round_zero_fits(tmp_path):
         workflow_dir=str(tmp_path),
     )
     nodes = _nodes(workflow)
-    assert not any(name.startswith("initial_noise") for name in nodes)
-    noise0 = nodes["noise_round_000"]
+    # Round 0's noise keeps the initial-noise script and output names.
+    assert "noise_round_000" not in nodes
+    noise0 = nodes["initial_noise_round_000"]
     assert noise0.command[:3] == ["fit_noise", "--data", "/data/input.hdf"]
+    assert noise0.command[-1] == str(tmp_path / "round_000" / "initial_noise.hdf")
     fits = _fit_commands(workflow)
     noise_paths = _noise_paths(workflow)
     # Rounds 0 and 1 both use round 0's estimate; round 2 uses round 1's.
@@ -122,7 +124,7 @@ def test_noise_runs_first_in_exports(tmp_path):
     GwaithBashExporter().export(workflow, tmp_path)
     order = [line.split("\t")[3] for line in
              (tmp_path / "job_state.tsv").read_text().splitlines()]
-    assert order[0] == "round_000/scripts/noise_round_000.sh"
+    assert order[0] == "round_000/scripts/initial_noise_round_000.sh"
     assert order[-2:] == ["final/scripts/noise_final.sh",
                           "final/scripts/finalize_consolidate_params.sh"]
 
@@ -132,9 +134,9 @@ def test_noise_runs_first_in_exports(tmp_path):
         if line.startswith("submit "):
             key, script, logs, parents, *_ = shlex.split(line)[1:]
             calls[Path(script).stem] = (key, logs, parents.split())
-    key0, logs0, parents0 = calls["noise_round_000"]
+    key0, logs0, parents0 = calls["initial_noise_round_000"]
     assert parents0 == []
-    assert logs0 == "round_000/noise"
+    assert logs0 == "round_000/initial_noise"
     assert key0 in calls["mbhb_fit_round_000"][2]
     assert calls["noise_round_001"][2] == [calls["combined_residual_round_000"][0]]
     assert calls["noise_final"][1] == "final/noise_final"
