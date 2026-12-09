@@ -69,13 +69,16 @@ def main(argv: list[str] | None = None) -> int:
         else:
             queued = history = None
         statuses, rounds = node_statuses(args.workflow_dir, queued, history)
+        checked_at = time.strftime("%Y-%m-%d %H:%M:%S")
         text = render(statuses, rounds, long=args.long, hide_pending=args.hide_pending,
-                      all_rounds=args.all_rounds, summary_only=args.summary)
+                      all_rounds=args.all_rounds, summary_only=args.summary,
+                      checked_at=checked_at)
         if args.watch:
-            # Clear the terminal and redraw, like ``watch``.
+            # Clear the terminal and redraw, like ``watch``. The check time
+            # also ends the last line, which stays in view in terminals that
+            # leave the top of the redraw scrolled out of sight.
             sys.stdout.write("\033[2J\033[H")
-            sys.stdout.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  "
-                             f"{args.workflow_dir.resolve()}\n\n")
+            sys.stdout.write(f"{checked_at}  {args.workflow_dir.resolve()}\n\n")
         print(text, flush=True)
         if not args.watch:
             return 0

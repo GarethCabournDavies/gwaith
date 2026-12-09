@@ -1,5 +1,6 @@
 """Tests for the Slurm workflow status display."""
 
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -215,3 +216,20 @@ def test_summary_only_omits_job_table(tmp_path):
     assert text.splitlines()[0].split()[0] == "ROUND"
     assert text.splitlines()[-1] == full.splitlines()[-1]
     assert text.splitlines()[-1].startswith("Round 1 of 2")
+
+
+def test_check_time_ends_round_line(tmp_path):
+    _export(tmp_path)
+    statuses, rounds = node_statuses(tmp_path)
+    line = render(statuses, rounds, checked_at="2026-12-09 10:11:12").splitlines()[-1]
+    assert line.startswith("Round 1 of 2") and line.endswith("|  2026-12-09 10:11:12")
+    assert "2026" not in render(statuses, rounds).splitlines()[-1]
+
+
+def test_cli_prints_check_time(tmp_path, capsys):
+    from tools.workflow import workflow_status
+
+    _export(tmp_path)
+    assert workflow_status.main([str(tmp_path), "--summary"]) == 0
+    last = capsys.readouterr().out.strip().splitlines()[-1]
+    assert re.search(r"\|  \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", last)

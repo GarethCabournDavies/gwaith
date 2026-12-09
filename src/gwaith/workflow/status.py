@@ -242,12 +242,14 @@ def render(
     hide_pending: bool = False,
     all_rounds: bool = False,
     summary_only: bool = False,
+    checked_at: str | None = None,
 ) -> str:
     """Render the job table and per-round summary as text.
 
     The table lists the active round only (see :func:`active_round`) unless
     ``all_rounds``, and is left out with ``summary_only``; the summary always
-    covers every round.
+    covers every round. ``checked_at`` (the time the state was read) is
+    appended to the final "Round X of Y" line.
     """
     shown = statuses if long else [
         s for s in statuses if s.state in (PENDING, RUNNING, FAILED)
@@ -287,5 +289,6 @@ def render(
     lines.append("")
     lines.append(f"Round {current_round(statuses, rounds)} of {rounds}  |  "
                  f"{totals[3]} of {len(statuses)} nodes done ({percent:.1f}%)  |  "
-                 f"Workflow: {workflow_state(statuses)}")
+                 f"Workflow: {workflow_state(statuses)}"
+                 + (f"  |  {checked_at}" if checked_at else ""))
     return "\n".join(lines)
