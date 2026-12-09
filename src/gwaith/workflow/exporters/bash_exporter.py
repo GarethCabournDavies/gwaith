@@ -313,6 +313,11 @@ class GwaithBashExporter(GwaithExporter):
 
         with open(state_file_path, "w", encoding="utf-8") as state_f:
             for entry in workflow_graph.round_entries:
+                # The initial noise estimate runs before the round's fits.
+                if entry.get("initial_noise_node"):
+                    node_uid = entry["initial_noise_node"]
+                    rel_path = Path(node_scripts[node_uid]).relative_to(workflow_dir)
+                    state_f.write(f"{node_uid}\tRETRY\t{max_retries}\t{rel_path}\n")
                 for node_uid in entry["fit_nodes"]:
                     rel_path = Path(node_scripts[node_uid]).relative_to(workflow_dir)
                     state_f.write(f"{node_uid}\tRETRY\t{max_retries}\t{rel_path}\n")
