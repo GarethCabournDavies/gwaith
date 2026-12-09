@@ -142,21 +142,35 @@ def test_array_size():
     assert status._array_size("12_[0-39%8]") == 40
 
 
-def test_status_reports_subworkflow_progress(tmp_path, monkeypatch):
+def test_status_lists_each_subworkflow_job(tmp_path, monkeypatch):
     workflow = _workflow(tmp_path, rounds=1)
     result = GwaithBashExporter().export(workflow, tmp_path / "wf")
     script = Path(result.node_scripts[_noise_node(workflow).uid])
-    Path(f"{script}.submitted").write_text("11\n12\n")
-    sacct = "11_0|COMPLETED\n11_1|RUNNING\n11_[2-4]|PENDING\n12|PENDING\n"
-    monkeypatch.setattr(status, "_run", lambda command: sacct)
+    Path(f"{script}.submitted").write_text("11\n12\n13\n")
+    sacct = ("11_0|lisa-noise-run|COMPLETED|00:10:00\n"
+             "11_[1-4]|lisa-noise-run|PENDING|00:00:00\n"
+             "12|lisa-noise-collect|PENDING|00:00:00\n")
+    # squeue's pending range overlaps sacct's; squeue wins for queued arrays.
+    squeue = ("11_1|lisa-noise-run|RUNNING|00:01:00\n"
+              "11_[2-4]|lisa-noise-run|PENDING|0:00\n"
+              "12|lisa-noise-collect|PENDING|0:00\n")
+    monkeypatch.setattr(status, "_run",
+                        lambda command: sacct if command[0] == "sacct" else squeue)
 
     statuses, rounds = status.node_statuses(tmp_path / "wf", queued=[], history=[])
     noise = next(s for s in statuses if s.name == script.stem)
     assert noise.state == status.RUNNING
-    assert noise.progress == {"PEND": 4, "RUN": 1, "DONE": 1, "FAIL": 0}
+    run, collect, missing = noise.subworkflow
+    assert run.name == "lisa-noise-run" and run.state == status.RUNNING
+    assert run.tasks == {"PEND": 3, "RUN": 1, "DONE": 1, "FAIL": 0}
+    assert (collect.name, collect.state, collect.tasks) == (
+        "lisa-noise-collect", status.PENDING, None)
+    assert missing.state == status.UNSUBMITTED
     text = status.render(statuses, rounds)
-    assert "sub-workflow jobs 11,12: PEND 4  RUN 1  DONE 1  FAIL 0  (16.7% done)" in text
+    assert "\u2514 lisa-noise-run  [5 tasks: PEND 3 RUN 1 DONE 1 FAIL 0, 20.0% done]" in text
+    assert "\u2514 lisa-noise-collect" in text
 
-    # Without Slurm queries only the job IDs are shown.
+    # Without Slurm queries each job ID still has its own row.
     statuses, rounds = status.node_statuses(tmp_path / "wf")
-    assert "sub-workflow jobs 11,12" in status.render(statuses, rounds)
+    text = status.render(statuses, rounds)
+    assert all(f"{job_id}  " in text for job_id in ("11", "12", "13"))

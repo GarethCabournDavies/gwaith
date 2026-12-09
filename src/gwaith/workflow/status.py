@@ -11,9 +11,10 @@ at their time limit.
 
 Sub-workflow nodes (whose command submits its own jobs) list the job IDs
 they submitted in ``<script>.submitted``; the node runs until its finish job
-(``<script>_finish``) records ``.done`` or ``.failed``. With Slurm queries
-enabled, the table shows each sub-workflow's job counts on an indented row
-beneath its node.
+(``<script>_finish``) records ``.done`` or ``.failed``. The table lists each
+sub-workflow job on an indented row beneath its node; with Slurm queries
+enabled each row gives the job's name, state and elapsed time, and array
+jobs their task counts.
 """
 
 from __future__ import annotations
@@ -66,6 +67,19 @@ class SlurmJob:
 
 
 @dataclass
+class SubworkflowJob:
+    """One job a sub-workflow submitted; an array job counts its tasks."""
+
+    job_id: str
+    name: str
+    state: str
+    slurm_state: str
+    elapsed: str
+    # Task counts by node state for array jobs, else None.
+    tasks: dict[str, int] | None = None
+
+
+@dataclass
 class NodeStatus:
     """Current state of one workflow node."""
 
@@ -76,8 +90,8 @@ class NodeStatus:
     job: SlurmJob | None = None
     # Job IDs a sub-workflow node submitted, the last being its final job.
     subjobs: list[str] | None = None
-    # Sub-workflow job counts by node state, when Slurm was queried.
-    progress: dict[str, int] | None = None
+    # One entry per submitted sub-workflow job, when Slurm was queried.
+    subworkflow: list[SubworkflowJob] | None = None
 
     @property
     def round_label(self) -> str:
@@ -165,19 +179,63 @@ def _array_size(job_id: str) -> int:
     return count
 
 
-def query_subworkflow(job_ids: list[str]) -> dict[str, int]:
-    """Count a sub-workflow's jobs (array tasks individually) by node state."""
-    counts = dict.fromkeys(STATES[1:], 0)
+def _job_state(records: list[SlurmJob]) -> str:
+    """Combine the records of one job (or its array tasks) into a node state."""
+    states = {_SLURM_STATES.get(job.state, FAILED) for job in records}
+    for state in (FAILED, RUNNING, PENDING):
+        if state in states:
+            return state if state != PENDING or states == {PENDING} else RUNNING
+    return DONE
+
+
+def query_subworkflow(job_ids: list[str]) -> list[SubworkflowJob]:
+    """Return the state of each job a sub-workflow submitted.
+
+    ``squeue`` gives queued and running jobs; ``sacct`` gives those that
+    have left the queue. Array tasks are counted individually.
+    """
     if not job_ids:
-        return counts
-    output = _run(["sacct", "-X", "-n", "-P", "-j", ",".join(job_ids),
-                   "--format=JobID,State"])
-    for line in output.splitlines():
-        job_id, _, state = line.partition("|")
-        state = state.split()[0] if state else ""
-        counts[_SLURM_STATES.get(state, FAILED)] += _array_size(job_id)
-    logger.debug("Sub-workflow jobs %s: %s", job_ids, counts)
-    return counts
+        return []
+    ids = ",".join(job_ids)
+    records: dict[str, SlurmJob] = {}
+    for line in _run(["sacct", "-X", "-n", "-P", "-j", ids,
+                      "--format=JobID,JobName%200,State,Elapsed"]).splitlines():
+        parts = line.split("|")
+        if len(parts) == 4:
+            parts[2] = parts[2].split()[0] if parts[2] else ""
+            records[parts[0]] = SlurmJob(*parts)
+    queued = [SlurmJob(*parts) for parts in (
+        line.split("|") for line in
+        _run(["squeue", "-h", "-j", ids, "-o", "%i|%j|%T|%M"]).splitlines()
+    ) if len(parts) == 4]
+    # squeue is current for queued jobs: drop sacct's pending task ranges for
+    # arrays still in the queue, which may overlap squeue's.
+    in_queue = {job.job_id.split("_")[0] for job in queued}
+    records = {key: job for key, job in records.items()
+               if not ("[" in key and key.split("_")[0] in in_queue)}
+    records.update({job.job_id: job for job in queued})
+    jobs = []
+    for job_id in job_ids:
+        group = [job for key, job in records.items()
+                 if key == job_id or key.startswith(f"{job_id}_")]
+        if not group:
+            jobs.append(SubworkflowJob(job_id, "-", UNSUBMITTED, "-", "-"))
+            continue
+        is_array = any(job.job_id != job_id for job in group)
+        tasks = None
+        if is_array:
+            tasks = dict.fromkeys(STATES[1:], 0)
+            for job in group:
+                if job.job_id == job_id:
+                    continue
+                tasks[_SLURM_STATES.get(job.state, FAILED)] += _array_size(job.job_id)
+        jobs.append(SubworkflowJob(
+            job_id, group[0].name, _job_state(group),
+            "-" if is_array else group[0].state,
+            "-" if is_array else group[0].elapsed, tasks,
+        ))
+    logger.debug("Sub-workflow jobs %s: %s", job_ids, jobs)
+    return jobs
 
 
 def _same_dir(job: SlurmJob, workflow_dir: Path) -> bool:
@@ -237,9 +295,9 @@ def node_statuses(
         if queued_job is not None and queued_job.name.endswith("_finish") and subjobs is not None:
             # The finish job waits on the sub-workflow, which is running.
             state = RUNNING
-        progress = query_subworkflow(subjobs) if use_slurm and subjobs else None
+        subworkflow = query_subworkflow(subjobs) if use_slurm and subjobs else None
         logger.debug("Node %s: %s", name, state)
-        statuses.append(NodeStatus(name, round_index, script, state, job, subjobs, progress))
+        statuses.append(NodeStatus(name, round_index, script, state, job, subjobs, subworkflow))
     return statuses, rounds
 
 
@@ -284,15 +342,21 @@ def _table(header: list[str], rows: list[list[str]]) -> list[str]:
     return lines
 
 
-def _subworkflow_line(status: NodeStatus) -> str:
-    """Describe a sub-workflow's jobs for the row beneath its node."""
-    jobs = ",".join(status.subjobs or [])
-    if status.progress is None:
-        return f"sub-workflow jobs {jobs}"
-    total = sum(status.progress.values())
-    counts = "  ".join(f"{state} {status.progress[state]}" for state in STATES[1:])
-    percent = 100 * status.progress[DONE] / total if total else 0.0
-    return f"sub-workflow jobs {jobs}: {counts}  ({percent:.1f}% done)"
+def _subworkflow_rows(status: NodeStatus) -> list[list[str]]:
+    """Return one indented table row per job of a sub-workflow node."""
+    if status.subworkflow is None:
+        return [[job_id, "-", "-", "-", "", "  \u2514 sub-workflow job"]
+                for job_id in status.subjobs or []]
+    rows = []
+    for job in status.subworkflow:
+        label = f"  \u2514 {job.name}"
+        if job.tasks is not None:
+            total = sum(job.tasks.values())
+            counts = " ".join(f"{state} {job.tasks[state]}" for state in STATES[1:])
+            percent = 100 * job.tasks[DONE] / total if total else 0.0
+            label += f"  [{total} tasks: {counts}, {percent:.1f}% done]"
+        rows.append([job.job_id, job.state, job.slurm_state, job.elapsed, "", label])
+    return rows
 
 
 def render(
@@ -334,7 +398,7 @@ def render(
                           and s.state == PENDING and s.job.reason != "None" else ""),
             ])
             if s.subjobs:
-                rows.append(["", "", "", "", "", "  \u2514 " + _subworkflow_line(s)])
+                rows.extend(_subworkflow_rows(s))
         lines += _table(["JOBID", "NODE", "SLURM", "ELAPSED", "ROUND", "NAME"], rows)
         lines.append("")
 

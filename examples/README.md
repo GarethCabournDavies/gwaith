@@ -105,6 +105,7 @@ The node script runs the command and records every job ID it printed in
 - **Bash exporter**: the node script waits until the completion file exists,
   failing if the final job leaves the queue without writing it.
 - **`gwaith_status`**: a sub-workflow node is running from submission until
-  its finish job ends. With `--slurm`, an indented row beneath it counts the
-  sub-workflow's jobs by state (array tasks individually) and its percentage
-  done.
+  its finish job ends. Each job it submitted gets an indented row beneath it.
+  With `--slurm` the row shows the job's Slurm name, state and elapsed time
+  (from `squeue` while queued, `sacct` afterwards); an array job is one row
+  with its task counts by state and percentage done.
