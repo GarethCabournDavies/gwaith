@@ -346,6 +346,10 @@ def _parse_config(
                 noise_cfg.get("options", {}).get("output-dataset")
                 or _DEFAULT_PSD_DATASET
             ),
+            # Options for running the noise executable as a sub-workflow
+            # that submits its own jobs (see GwaithNode.subworkflow); None
+            # runs it in-job.
+            "subworkflow": _subworkflow_options(noise_cfg.get("subworkflow")),
             # Estimate the noise from the input data before round 0, so the
             # round-0 signal fits receive a noise estimate too.
             "initial": bool(noise_cfg.get("initial", False)),
@@ -358,6 +362,32 @@ def _parse_config(
             ),
         },
     }
+
+
+def _subworkflow_options(raw: Any) -> dict[str, Any] | None:
+    """Normalise a ``subworkflow`` configuration entry (``True`` or a dict)."""
+    if not raw:
+        return None
+    raw = raw if isinstance(raw, dict) else {}
+    return {
+        "completion": raw.get("completion"),
+        "job_id_pattern": raw.get("job-id-pattern", raw.get("job_id_pattern")),
+        "poll_interval": raw.get("poll-interval", raw.get("poll_interval")),
+    }
+
+
+def _subworkflow_for(options: dict[str, Any] | None, output: str) -> dict[str, Any] | None:
+    """Return a node's sub-workflow options with its completion file resolved.
+
+    ``completion`` may use ``{output}`` (the node's output file) and
+    ``{output_dir}``; it defaults to the output file.
+    """
+    if not options:
+        return None
+    template = options.get("completion") or "{output}"
+    completion = str(template).format(output=output, output_dir=str(Path(output).parent))
+    logger.debug("Sub-workflow node writing %s completes on %s", output, completion)
+    return {**options, "completion": completion}
 
 
 def build_workflow_graph(
@@ -467,6 +497,7 @@ def build_workflow_graph(
             stream_uid="noise",
             name=f"initial_noise_{first_round_tag}",
             resources=cfg["noise"]["resources"],
+            subworkflow=_subworkflow_for(cfg["noise"]["subworkflow"], initial_noise_path),
         )
         initial_noise_node.uses.append(original_data_uid)
         initial_noise_node.command = [
@@ -706,6 +737,7 @@ def build_workflow_graph(
                 stream_uid="noise",
                 name=f"noise_{round_tag}",
                 resources=cfg["noise"]["resources"],
+                subworkflow=_subworkflow_for(cfg["noise"]["subworkflow"], noise_path),
             )
             noise_node.uses.append(residual_uid)
             noise_node.command = [

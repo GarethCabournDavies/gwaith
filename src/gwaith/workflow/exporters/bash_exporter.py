@@ -124,7 +124,9 @@ _gwaith_finish() {
     local rc=$?
     rm -f "${_gwaith_marker}.running"
     if [[ $rc -eq 0 ]]; then
-        date +%s > "${_gwaith_marker}.done"
+        # A sub-workflow launcher leaves .done to the job that sees the
+        # sub-workflow finish.
+        [[ -n "${_gwaith_defer_done:-}" ]] || date +%s > "${_gwaith_marker}.done"
     else
         echo "$rc" > "${_gwaith_marker}.failed"
     fi
@@ -146,6 +148,57 @@ def _write_executable(path: Path, content: str) -> None:
 
 def _render_command(command: list[str]) -> str:
     return shlex.join([str(part) for part in command]) + "\n"
+
+
+_SUBWORKFLOW_BODY = r"""# Sub-workflow: the command submits its own jobs. Every job ID in its output
+# is recorded in <script>.submitted, one per line; the last is the
+# sub-workflow's final job.
+rm -f "${_gwaith_marker}.submitted"
+_gwaith_log="${_gwaith_marker}.submit.log"
+@COMMAND@ 2>&1 | tee "$_gwaith_log"
+{ grep -oE @PATTERN@ "$_gwaith_log" || true; } > "${_gwaith_marker}.submitted"
+_gwaith_job=$(tail -n 1 "${_gwaith_marker}.submitted")
+_gwaith_completion=@COMPLETION@
+if [[ -n "${GWAITH_FINISH_JOB_FILE:-}" ]]; then
+    # Slurm launcher: make the finish job wait for the sub-workflow's final
+    # job; the finish job records .done or .failed.
+    if [[ -z "$_gwaith_job" ]]; then
+        echo "No job ID found in the sub-workflow submission output" >&2
+        exit 1
+    fi
+    scontrol update JobId="$(cat "$GWAITH_FINISH_JOB_FILE")" Dependency="afterany:$_gwaith_job"
+    _gwaith_defer_done=1
+    exit 0
+fi
+# Otherwise wait here until the completion file appears.
+while [[ ! -e "$_gwaith_completion" ]]; do
+    if [[ -z "$_gwaith_job" ]] || ! squeue -h -j "$_gwaith_job" 2>/dev/null | grep -q .; then
+        [[ -e "$_gwaith_completion" ]] && break
+        echo "Sub-workflow ended without writing $_gwaith_completion" >&2
+        exit 1
+    fi
+    sleep @POLL_INTERVAL@
+done
+"""
+
+DEFAULT_JOB_ID_PATTERN = "[0-9]+"
+
+
+def _node_body(node: GwaithNode) -> str:
+    """Return the commands a node script runs after its header."""
+    if not node.subworkflow:
+        return _render_command(node.command)
+    options = node.subworkflow
+    values = {
+        "@COMMAND@": shlex.join([str(part) for part in node.command]),
+        "@PATTERN@": shlex.quote(str(options.get("job_id_pattern") or DEFAULT_JOB_ID_PATTERN)),
+        "@COMPLETION@": shlex.quote(str(options["completion"])),
+        "@POLL_INTERVAL@": str(int(options.get("poll_interval") or 60)),
+    }
+    body = _SUBWORKFLOW_BODY
+    for placeholder, value in values.items():
+        body = body.replace(placeholder, value)
+    return body
 
 
 def _file_lookup(workflow: GwaithWorkflow) -> dict[str, GwaithFile]:
@@ -181,6 +234,7 @@ def _serialise_node(gwaith_node: GwaithNode) -> dict[str, Any]:
         "uses": list(gwaith_node.uses),
         "produces": list(gwaith_node.produces),
         "resources": dict(gwaith_node.resources),
+        "subworkflow": dict(gwaith_node.subworkflow) if gwaith_node.subworkflow else None,
     }
 
 
@@ -239,7 +293,7 @@ class GwaithBashExporter(GwaithExporter):
             mkdir = _render_command(["mkdir", "-p", *output_dirs]) if output_dirs else ""
             _write_executable(
                 script_path,
-                _script_header() + mkdir + _render_command(node.command),
+                _script_header() + mkdir + _node_body(node),
             )
             script_paths[node.uid] = str(script_path)
         return script_paths

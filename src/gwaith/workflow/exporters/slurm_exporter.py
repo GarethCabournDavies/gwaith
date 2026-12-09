@@ -5,6 +5,14 @@ that produce its inputs with ``afterok`` dependencies. The generated
 ``submit_slurm.sh`` skips nodes whose ``.done`` marker exists and reuses the
 job IDs of nodes already queued from the same workflow directory, so it can
 be run again to resume or to resubmit failed nodes.
+
+
+A sub-workflow node (one with ``subworkflow`` options) is submitted as two
+jobs: a held launcher that runs the node script, which submits the
+sub-workflow, and a finish job named ``<script>_finish``. The launcher points
+the finish job's dependency at the sub-workflow's final job; the finish job
+then records ``.done`` if the completion file exists, else ``.failed``.
+Downstream nodes depend on the finish job.
 """
 
 from __future__ import annotations
@@ -81,6 +89,59 @@ submit() {  # key, script, log directory, parent keys, sbatch options...
     echo "submitted $name ($id)"
 }
 
+submit_subworkflow() {  # key, script, log directory, parent keys, sbatch options...
+    local key=$1 script=$2 logs=$3 parents=$4 name finish dep="" parent launcher id queued
+    shift 4
+    name=$(basename "$script" .sh)
+    finish="${script%.sh}_finish.sh"
+    queued="QUEUED_${name}_finish"
+    if [[ -e "$script.done" ]]; then
+        printf -v "JOB_$key" %s ""
+        return
+    fi
+    if [[ -n "${!queued:-}" ]]; then
+        printf -v "JOB_$key" %s "${!queued}"
+        echo "queued    $name (finish job ${!queued})"
+        return
+    fi
+    for parent in $parents; do
+        parent="JOB_$parent"
+        [[ -n "${!parent:-}" ]] && dep+=":${!parent}"
+    done
+    mkdir -p "$logs"
+    # The launcher is held until the finish job exists and its ID is on disk.
+    launcher=$(sbatch --parsable --hold --chdir="$WORKFLOW_DIR" --job-name="$name" \
+        --output="$logs/%x_%j.out" \
+        ${dep:+--dependency=afterok$dep --kill-on-invalid-dep=yes} \
+        --export="ALL,GWAITH_FINISH_JOB_FILE=$WORKFLOW_DIR/$script.finish_job" \
+        ${SBATCH_EXTRA[@]+"${SBATCH_EXTRA[@]}"} "$@" \
+        --wrap "$SETUP bash $(printf %q "$script")")
+    launcher=${launcher%%;*}
+    id=$(sbatch --parsable --chdir="$WORKFLOW_DIR" --job-name="${name}_finish" \
+        --output="$logs/%x_%j.out" --dependency="afterok:$launcher" \
+        --kill-on-invalid-dep=yes --ntasks=1 --time=00:10:00 \
+        ${SBATCH_EXTRA[@]+"${SBATCH_EXTRA[@]}"} \
+        --wrap "bash $(printf %q "$finish")")
+    id=${id%%;*}
+    echo "$id" > "$script.finish_job"
+    scontrol release "$launcher"
+    printf -v "JOB_$key" %s "$id"
+    echo "submitted $name (launcher $launcher, finish job $id)"
+}
+
+"""
+
+_FINISH_SCRIPT = """#!/usr/bin/env bash
+# Runs after the sub-workflow's final job ends and records the node's result.
+marker={marker}
+rm -f "$marker.running"
+if [[ -e {completion} ]]; then
+    date +%s > "$marker.done"
+else
+    echo "Sub-workflow ended without writing "{completion} >&2
+    echo 1 > "$marker.failed"
+    exit 1
+fi
 """
 
 
@@ -181,6 +242,7 @@ class GwaithSlurmExporter(GwaithBashExporter):
         setup = "".join(f"{line} && " for line in self.setup)
         lines = [_SUBMIT_HEADER, f"SETUP={shlex.quote(setup)}\n\n"]
         excluded: set[str] = set()
+        nodes = {node.uid: node for node in workflow.nodes}
         for key, script, parents, resources in self._jobs(
             workflow, node_scripts, finalize_scripts
         ):
@@ -198,6 +260,16 @@ class GwaithSlurmExporter(GwaithBashExporter):
             args = [_safe_name(key), str(relative), str(_log_dir(relative)),
                     " ".join(_safe_name(parent) for parent in parents),
                     *self.sbatch_args, *options]
+            node = nodes.get(key)
+            if node is not None and node.subworkflow:
+                finish = script.with_name(f"{script.stem}_finish.sh")
+                _write_executable(finish, _FINISH_SCRIPT.format(
+                    marker=shlex.quote(str(script.resolve())),
+                    completion=shlex.quote(str(node.subworkflow["completion"])),
+                ))
+                logger.debug("%s is a sub-workflow; finish script %s", script.stem, finish)
+                lines.append("submit_subworkflow " + shlex.join(args) + "\n")
+                continue
             lines.append("submit " + shlex.join(args) + "\n")
         lines.append('\nsqueue -u "$USER" 2>/dev/null || true\n')
         path = workflow_dir / "submit_slurm.sh"

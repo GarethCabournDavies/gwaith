@@ -67,3 +67,44 @@ This generates:
 - Slurm job scripts (`.sh` with `#SBATCH` headers)
 - a Snakemake `Snakefile`
 - HTCondor submit files (`.sub`)
+
+## Sub-workflow Nodes
+
+A node can hand its work to a tool that submits its own jobs, such as
+`lisa-noise-pipe submit --scheduler slurm --submit`, which queues a Slurm
+array (one task per segment) and a collect job. Enable this for the noise
+stage with a `subworkflow` entry; the noise executable is then the
+submission command:
+
+```yaml
+noise:
+  subworkflow:
+    # File whose existence marks the sub-workflow finished. May use
+    # {output} (the node's output file) and {output_dir}; default {output}.
+    completion: "{output_dir}/noise/combined_results.h5"
+    # Regex matching job IDs in the command output; the last match is the
+    # sub-workflow's final job. Default: [0-9]+
+    job-id-pattern: "[0-9]+"
+    # Seconds between completion checks when waiting in-job (bash exporter).
+    poll-interval: 60
+  resources: {cpus: 1, walltime: "00:10:00"}  # the submission step only
+```
+
+The node script runs the command and records every job ID it printed in
+`<script>.submitted` (the last is the final job).
+
+- **Slurm exporter**: `submit_slurm.sh` queues a held launcher job (after
+  the node's parents) and a `<script>_finish` job, then releases the
+  launcher. The launcher submits the sub-workflow and points the finish job
+  at its final job (`afterany`); the finish job writes `<script>.done` if the
+  completion file exists, else `<script>.failed`. Downstream nodes depend on
+  the finish job, so no allocation sits idle waiting. Re-running
+  `submit_slurm.sh` skips finished nodes, reuses a queued finish job, and
+  otherwise launches the sub-workflow again (lisa-noise refits only missing
+  segments).
+- **Bash exporter**: the node script waits until the completion file exists,
+  failing if the final job leaves the queue without writing it.
+- **`gwaith_status`**: a sub-workflow node is running from submission until
+  its finish job ends. With `--slurm`, an indented row beneath it counts the
+  sub-workflow's jobs by state (array tasks individually) and its percentage
+  done.

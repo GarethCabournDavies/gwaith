@@ -9,6 +9,7 @@ class GwaithNode:
         stream_uid=None,
         name=None,
         resources=None,
+        subworkflow=None,
     ):
         # This is the unique identifier by which we will refer to the node
         # from the files which it produces etc.
@@ -27,3 +28,10 @@ class GwaithNode:
         self.uses = []
         # The list of files that the node will produce
         self.produces = []
+        # Set when the command submits its own workflow to the scheduler
+        # instead of doing the work itself: a dict with ``completion`` (the
+        # file whose existence marks the sub-workflow finished),
+        # ``job_id_pattern`` (regex matching job IDs in the command output;
+        # the last match is the sub-workflow's final job) and
+        # ``poll_interval`` (seconds between completion checks).
+        self.subworkflow = subworkflow
