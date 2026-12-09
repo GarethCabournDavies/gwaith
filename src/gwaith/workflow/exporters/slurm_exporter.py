@@ -207,7 +207,6 @@ class GwaithSlurmExporter(GwaithBashExporter):
 
         final_inputs = {
             "consolidate": [uid for uid in workflow.final_params.values() if uid],
-            "final_noise": [workflow.final_residual_file],
         }
         for key, script in finalize_scripts.items():
             parents = sorted({

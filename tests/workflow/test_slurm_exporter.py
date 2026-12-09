@@ -43,7 +43,7 @@ def test_submit_script_dependencies_resources_and_logs(tmp_path):
     exporter = GwaithSlurmExporter({
         "setup": ["module load gsl/2.8"],
         "sbatch_args": ["--account=lisa"],
-        "exclude": ["finalize_noise_estimate"],
+        "exclude": ["noise_final"],
         "default_resources": {"cpus": 1, "walltime": "00:30:00"},
     })
     result = exporter.export(_workflow(tmp_path), tmp_path)
@@ -71,12 +71,12 @@ def test_submit_script_dependencies_resources_and_logs(tmp_path):
     final = calls["finalize_consolidate_params"]
     assert final[1] == "final/finalize_consolidate_params"
     assert "--time=00:30:00" in final[3]
-    assert "finalize_noise_estimate" not in calls
-    assert (tmp_path / "final/scripts/finalize_noise_estimate.sh.skipped").exists()
+    assert "noise_final" not in calls
+    assert (tmp_path / "final/scripts/noise_final.sh.skipped").exists()
     from gwaith.workflow.status import node_statuses
 
     names = {s.name for s in node_statuses(tmp_path)[0]}
-    assert "finalize_noise_estimate" not in names
+    assert "noise_final" not in names
     assert "finalize_consolidate_params" in names
 
     # Every job is submitted after the jobs it depends on.

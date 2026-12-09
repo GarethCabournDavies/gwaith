@@ -350,8 +350,8 @@ def _parse_config(
             # that submits its own jobs (see GwaithNode.subworkflow); None
             # runs it in-job.
             "subworkflow": _subworkflow_options(noise_cfg.get("subworkflow")),
-            # Estimate the noise from the input data before round 0, so the
-            # round-0 signal fits receive a noise estimate too.
+            # Round-0 signal fits wait for and use round 0's noise estimate
+            # (fitted on the input data); otherwise they get none.
             "initial": bool(noise_cfg.get("initial", False)),
             # CLI flag (without leading dashes) through which signal fits
             # receive the latest noise estimate; None disables the hand-off.
@@ -479,54 +479,57 @@ def build_workflow_graph(
     final_residual_uid: str = original_data_uid
     final_noise_uid: str | None = None
 
-    initial_noise_node_uid: str | None = None
-    if cfg["noise"]["enabled"] and cfg["noise"]["initial"] and cfg["rounds"] > 0:
-        if not cfg["noise"]["signal_arg"]:
-            logger.warning(
-                "noise.initial is set without noise.signal-arg; "
-                "the initial noise estimate is not passed to any fit"
-            )
-        # Runs as part of round 0, on the input data before any subtraction.
-        first_round_tag = _round_tag(0)
-        initial_noise_uid = make_file_uid("noise", 0, "initial_psd")
-        initial_noise_path = str(target_dir / first_round_tag / "initial_noise.hdf")
-        initial_noise_node_uid = make_node_uid("noise", 0, "initial_estimate_psd")
-        initial_noise_node = GwaithNode(
-            uid=initial_noise_node_uid,
-            round_index=0,
-            stream_uid="noise",
-            name=f"initial_noise_{first_round_tag}",
-            resources=cfg["noise"]["resources"],
-            subworkflow=_subworkflow_for(cfg["noise"]["subworkflow"], initial_noise_path),
+    if cfg["noise"]["enabled"] and cfg["noise"]["initial"] and not cfg["noise"]["signal_arg"]:
+        logger.warning(
+            "noise.initial is set without noise.signal-arg; "
+            "the round-0 noise estimate is not passed to any fit"
         )
-        initial_noise_node.uses.append(original_data_uid)
-        initial_noise_node.command = [
+
+    def add_noise_node(round_index: int | None, data_uid: str, output_path: Path) -> str:
+        """Add a noise node fitting *data_uid*; return the noise file UID."""
+        label = "final" if round_index is None else _round_tag(round_index)
+        node_uid = make_node_uid("noise", round_index, "estimate_psd")
+        noise_uid = make_file_uid("noise", round_index, "psd")
+        node = GwaithNode(
+            uid=node_uid,
+            round_index=round_index,
+            stream_uid="noise",
+            name=f"noise_{label}",
+            resources=cfg["noise"]["resources"],
+            subworkflow=_subworkflow_for(cfg["noise"]["subworkflow"], str(output_path)),
+        )
+        node.uses.append(data_uid)
+        node.command = [
             cfg["noise"]["executable"],
             "--data",
-            files[original_data_uid].local_path,
+            files[data_uid].local_path,
             *_build_cli_args(cfg["noise"]["options"]),
             "--output",
-            initial_noise_path,
+            str(output_path),
         ]
         register_file(
             files,
             GwaithFile(
-                uid=initial_noise_uid,
-                local_path=initial_noise_path,
-                final_path=initial_noise_path,
-                produced_by=initial_noise_node_uid,
+                uid=noise_uid,
+                local_path=str(output_path),
+                final_path=str(output_path),
+                produced_by=node_uid,
                 retention_level=cfg["global_retention_level"],
                 dataset=cfg["noise"]["output_dataset"],
                 kind="psd",
-                round_index=0,
+                round_index=round_index,
                 stream_uid="noise",
             ),
         )
-        initial_noise_node.produces.append(initial_noise_uid)
-        register_node(nodes, files, initial_noise_node)
-        streams["noise"].nodes.append(initial_noise_node_uid)
-        final_noise_uid = initial_noise_uid
-        logger.debug("Round-0 fits use the initial noise estimate %s", initial_noise_uid)
+        node.produces.append(noise_uid)
+        register_node(nodes, files, node)
+        streams["noise"].nodes.append(node_uid)
+        logger.debug("Noise node %s fits %s", node_uid, data_uid)
+        return noise_uid
+
+    # Data the next noise node fits: the input data before round 0, then the
+    # residual left after each round's signal fits.
+    noise_data_uid = original_data_uid
 
     for round_index in range(cfg["rounds"]):
         round_tag = _round_tag(round_index)
@@ -534,6 +537,21 @@ def build_workflow_graph(
         active_fit_nodes: list[str] = []
         prep_nodes: list[str] = []
         active_stream_uids: list[str] = []
+
+        # Round r's noise fits the residual of round r-1 (the input data in
+        # round 0), so it runs alongside round r's signal fits, which use the
+        # noise from round r-1. With noise.initial, round-0 fits wait for and
+        # use round 0's noise.
+        noise_node_uid: str | None = None
+        fit_noise_uid = final_noise_uid
+        if cfg["noise"]["enabled"]:
+            noise_uid = add_noise_node(
+                round_index, noise_data_uid, round_dir / "noise.hdf"
+            )
+            noise_node_uid = files[noise_uid].produced_by
+            if round_index == 0 and cfg["noise"]["initial"]:
+                fit_noise_uid = noise_uid
+            final_noise_uid = noise_uid
 
         for stream_cfg in cfg["signal_streams"]:
             stream_uid = stream_cfg["uid"]
@@ -567,11 +585,11 @@ def build_workflow_graph(
             else:
                 prior_uid = None
 
-            # Signal fits use the most recent noise estimate: the previous
-            # round's, or in round 0 the initial estimate if enabled (otherwise
-            # none, and the fit uses its own default noise).
+            # Signal fits use the previous round's noise estimate; in round 0
+            # round 0's own if noise.initial is set, otherwise none (the fit
+            # uses its own default noise).
             noise_input_uid = (
-                final_noise_uid
+                fit_noise_uid
                 if cfg["noise"]["enabled"] and cfg["noise"]["signal_arg"]
                 else None
             )
@@ -726,44 +744,7 @@ def build_workflow_graph(
         streams["central"].nodes.append(residual_node_uid)
         final_residual_uid = residual_uid
 
-        noise_node_uid: str | None = None
-        if cfg["noise"]["enabled"]:
-            noise_uid = make_file_uid("noise", round_index, "psd")
-            noise_path = str(round_dir / "noise.hdf")
-            noise_node_uid = make_node_uid("noise", round_index, "estimate_psd")
-            noise_node = GwaithNode(
-                uid=noise_node_uid,
-                round_index=round_index,
-                stream_uid="noise",
-                name=f"noise_{round_tag}",
-                resources=cfg["noise"]["resources"],
-                subworkflow=_subworkflow_for(cfg["noise"]["subworkflow"], noise_path),
-            )
-            noise_node.uses.append(residual_uid)
-            noise_node.command = [
-                cfg["noise"]["executable"],
-                "--data",
-                residual_path,
-            ]
-            noise_node.command.extend(_build_cli_args(cfg["noise"]["options"]))
-            noise_node.command.extend(["--output", noise_path])
-
-            noise_file = GwaithFile(
-                uid=noise_uid,
-                local_path=noise_path,
-                final_path=noise_path,
-                produced_by=noise_node_uid,
-                retention_level=cfg["global_retention_level"],
-                dataset=cfg["noise"]["output_dataset"],
-                kind="psd",
-                round_index=round_index,
-                stream_uid="noise",
-            )
-            register_file(files, noise_file)
-            noise_node.produces.append(noise_uid)
-            register_node(nodes, files, noise_node)
-            streams["noise"].nodes.append(noise_node_uid)
-            final_noise_uid = noise_uid
+        noise_data_uid = residual_uid
 
         if round_index + 1 < cfg["rounds"]:
             next_round_dir = target_dir / _round_tag(round_index + 1)
@@ -846,9 +827,13 @@ def build_workflow_graph(
                 "combined_residual_node": residual_node_uid,
                 "combined_residual_file": residual_uid,
                 "noise_node": noise_node_uid,
-                "initial_noise_node": initial_noise_node_uid if round_index == 0 else None,
             }
         )
+
+    if cfg["noise"]["enabled"] and cfg["rounds"] > 0:
+        # The final noise estimate fits the residual after the last round's
+        # signal fits; it runs alongside the final consolidation.
+        final_noise_uid = add_noise_node(None, final_residual_uid, target_dir / "final" / "noise.hdf")
 
     workflow = GwaithWorkflow(
         cp=config_parser,

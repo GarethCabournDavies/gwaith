@@ -330,29 +330,6 @@ class GwaithBashExporter(GwaithExporter):
         )
         scripts["consolidate"] = str(consolidate_path)
 
-        final_noise_file_uid = workflow_graph.final_noise_file
-        if final_noise_file_uid is not None:
-            final_noise_path = scripts_dir / "finalize_noise_estimate.sh"
-            residual_file = file_by_uid[workflow_graph.final_residual_file]
-            noise_file = file_by_uid[final_noise_file_uid]
-            final_noise_output = final_dir / Path(noise_file.local_path).name
-            final_noise_command = [
-                "gwaith_estimate_psd",
-                "--data",
-                residual_file.local_path,
-                "--data-dataset",
-                residual_file.dataset or _DEFAULT_DATASET,
-                "--output",
-                str(final_noise_output),
-                "--output-dataset",
-                noise_file.dataset or _DEFAULT_PSD_DATASET,
-            ]
-            _write_executable(
-                final_noise_path,
-                _script_header() + _render_command(final_noise_command),
-            )
-            scripts["final_noise"] = str(final_noise_path)
-
         return scripts
 
     def _write_master_script(
@@ -366,33 +343,27 @@ class GwaithBashExporter(GwaithExporter):
         max_retries = 3
 
         with open(state_file_path, "w", encoding="utf-8") as state_f:
-            for entry in workflow_graph.round_entries:
-                # The initial noise estimate runs before the round's fits.
-                if entry.get("initial_noise_node"):
-                    node_uid = entry["initial_noise_node"]
-                    rel_path = Path(node_scripts[node_uid]).relative_to(workflow_dir)
-                    state_f.write(f"{node_uid}\tRETRY\t{max_retries}\t{rel_path}\n")
-                for node_uid in entry["fit_nodes"]:
-                    rel_path = Path(node_scripts[node_uid]).relative_to(workflow_dir)
-                    state_f.write(f"{node_uid}\tRETRY\t{max_retries}\t{rel_path}\n")
-                for node_uid in entry["prep_nodes"]:
-                    rel_path = Path(node_scripts[node_uid]).relative_to(workflow_dir)
-                    state_f.write(f"{node_uid}\tRETRY\t{max_retries}\t{rel_path}\n")
-                node_uid = entry["combined_residual_node"]
-                rel_path = Path(node_scripts[node_uid]).relative_to(workflow_dir)
+            def add(node_uid: str, script: str) -> None:
+                rel_path = Path(script).relative_to(workflow_dir)
                 state_f.write(f"{node_uid}\tRETRY\t{max_retries}\t{rel_path}\n")
-                if entry["noise_node"]:
-                    node_uid = entry["noise_node"]
-                    rel_path = Path(node_scripts[node_uid]).relative_to(workflow_dir)
-                    state_f.write(f"{node_uid}\tRETRY\t{max_retries}\t{rel_path}\n")
 
-            rel_path = Path(finalize_scripts["consolidate"]).relative_to(workflow_dir)
-            state_f.write(f"finalize_consolidate\tRETRY\t{max_retries}\t{rel_path}\n")
-            if "final_noise" in finalize_scripts:
-                rel_path = Path(finalize_scripts["final_noise"]).relative_to(
-                    workflow_dir
-                )
-                state_f.write(f"finalize_noise\tRETRY\t{max_retries}\t{rel_path}\n")
+            for entry in workflow_graph.round_entries:
+                # A round's noise fits the previous round's residual, so it can
+                # run first; with noise.initial, round 0's fits need it.
+                if entry["noise_node"]:
+                    add(entry["noise_node"], node_scripts[entry["noise_node"]])
+                for node_uid in [*entry["fit_nodes"], *entry["prep_nodes"],
+                                 entry["combined_residual_node"]]:
+                    add(node_uid, node_scripts[node_uid])
+
+            # Nodes outside the rounds, such as the final noise estimate.
+            listed = {uid for entry in workflow_graph.round_entries
+                      for uid in [entry["noise_node"], *entry["fit_nodes"],
+                                  *entry["prep_nodes"], entry["combined_residual_node"]]}
+            for node in workflow_graph.nodes:
+                if node.uid not in listed:
+                    add(node.uid, node_scripts[node.uid])
+            add("finalize_consolidate", finalize_scripts["consolidate"])
 
         master_path = workflow_dir / "run_workflow.sh"
         _write_executable(master_path, _CONTROLLER_SCRIPT)

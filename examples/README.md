@@ -68,6 +68,36 @@ This generates:
 - a Snakemake `Snakefile`
 - HTCondor submit files (`.sub`)
 
+## Noise Estimation Schedule
+
+When a `noise` executable is configured, each round's noise estimate runs
+alongside that round's signal fits rather than after them:
+
+- `noise_round_000` fits the input data; `noise_round_<r>` fits
+  `combined_residual_round_<r-1>`, the residual after the previous round's
+  signal fits.
+- With `noise.signal-arg` set, the round-`r` signal fits receive
+  `noise_round_<r-1>`. Round-0 fits receive no noise file unless
+  `noise.initial: true`, in which case they wait for and use
+  `noise_round_000`.
+- `noise_final` (written to `final/noise.hdf`) fits the residual after the
+  last round and is the workflow's final noise estimate.
+
+For three rounds:
+
+```text
+noise_round_000  <- input data
+mbhb_fit_round_000  (<- noise_round_000 with noise.initial)
+combined_residual_round_000  <- mbhb_fit_round_000
+noise_round_001  <- combined_residual_round_000
+mbhb_fit_round_001  <- mbhb_fit_round_000, noise_round_000
+combined_residual_round_001  <- mbhb_fit_round_001
+noise_round_002  <- combined_residual_round_001
+mbhb_fit_round_002  <- mbhb_fit_round_001, noise_round_001
+combined_residual_round_002  <- mbhb_fit_round_002
+noise_final  <- combined_residual_round_002
+```
+
 ## Sub-workflow Nodes
 
 A node can hand its work to a tool that submits its own jobs, such as

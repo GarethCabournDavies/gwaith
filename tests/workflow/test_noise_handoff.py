@@ -59,29 +59,58 @@ def test_no_handoff_without_signal_arg(tmp_path):
         assert not any(part.startswith("--noise") for part in command)
 
 
-def test_initial_noise_estimate_feeds_round_zero_fits(tmp_path):
+def _nodes(workflow):
+    return {node.name: node for node in workflow.nodes}
+
+
+def _parents(workflow, node):
+    produced_by = {file.uid: file.produced_by for file in workflow.files}
+    by_uid = {n.uid: n.name for n in workflow.nodes}
+    return {by_uid[produced_by[uid]] for uid in node.uses
+            if produced_by.get(uid) in by_uid}
+
+
+def test_noise_runs_alongside_round_fits(tmp_path):
+    workflow = build_workflow_graph(
+        _config({"signal-arg": "--noise-file"}), workflow_dir=str(tmp_path)
+    )
+    nodes = _nodes(workflow)
+    # Round 0's noise fits the input data; round r's the residual of round r-1.
+    assert nodes["noise_round_000"].command[:3] == ["fit_noise", "--data", "/data/input.hdf"]
+    assert _parents(workflow, nodes["noise_round_000"]) == set()
+    for r in (1, 2):
+        assert _parents(workflow, nodes[f"noise_round_{r:03d}"]) == {
+            f"combined_residual_round_{r - 1:03d}"}
+        fit_parents = _parents(workflow, nodes[f"mbhb_fit_round_{r:03d}"])
+        assert f"noise_round_{r - 1:03d}" in fit_parents
+        assert f"noise_round_{r:03d}" not in fit_parents
+    assert not any(p.startswith("noise") for p in _parents(workflow, nodes["mbhb_fit_round_000"]))
+    # The final estimate fits the last round's residual.
+    final = nodes["noise_final"]
+    assert _parents(workflow, final) == {"combined_residual_round_002"}
+    assert final.round_index is None
+    assert workflow.final_noise_file == final.produces[0]
+    assert final.command[-1] == str(tmp_path / "final" / "noise.hdf")
+
+
+def test_initial_noise_feeds_round_zero_fits(tmp_path):
     workflow = build_workflow_graph(
         _config({"signal-arg": "--noise-file", "initial": True}),
         workflow_dir=str(tmp_path),
     )
-    nodes = {node.name: node for node in workflow.nodes}
-    initial = nodes["initial_noise_round_000"]
-    assert initial.command[:3] == ["fit_noise", "--data", "/data/input.hdf"]
-    initial_path = initial.command[initial.command.index("--output") + 1]
-    assert initial_path == str(tmp_path / "round_000" / "initial_noise.hdf")
-
+    nodes = _nodes(workflow)
+    assert not any(name.startswith("initial_noise") for name in nodes)
+    noise0 = nodes["noise_round_000"]
+    assert noise0.command[:3] == ["fit_noise", "--data", "/data/input.hdf"]
     fits = _fit_commands(workflow)
-    command, uses = fits[0]
-    assert command[command.index("--noise-file") + 1] == initial_path
-    assert initial.produces[0] in uses
-    # Later rounds still use the previous round's estimate.
     noise_paths = _noise_paths(workflow)
-    for round_index in (1, 2):
+    # Rounds 0 and 1 both use round 0's estimate; round 2 uses round 1's.
+    for round_index, source in ((0, 0), (1, 0), (2, 1)):
         command, _ = fits[round_index]
-        assert command[command.index("--noise-file") + 1] == noise_paths[round_index - 1]
+        assert command[command.index("--noise-file") + 1] == noise_paths[source]
 
 
-def test_initial_noise_runs_first_in_exports(tmp_path):
+def test_noise_runs_first_in_exports(tmp_path):
     import shlex
     from pathlib import Path
 
@@ -91,8 +120,11 @@ def test_initial_noise_runs_first_in_exports(tmp_path):
     config = _config({"signal-arg": "--noise-file", "initial": True})
     workflow = build_workflow_graph(config, workflow_dir=str(tmp_path))
     GwaithBashExporter().export(workflow, tmp_path)
-    first = (tmp_path / "job_state.tsv").read_text().splitlines()[0].split("\t")
-    assert first[3] == "round_000/scripts/initial_noise_round_000.sh"
+    order = [line.split("\t")[3] for line in
+             (tmp_path / "job_state.tsv").read_text().splitlines()]
+    assert order[0] == "round_000/scripts/noise_round_000.sh"
+    assert order[-2:] == ["final/scripts/noise_final.sh",
+                          "final/scripts/finalize_consolidate_params.sh"]
 
     result = GwaithSlurmExporter({}).export(workflow, tmp_path)
     calls = {}
@@ -100,14 +132,9 @@ def test_initial_noise_runs_first_in_exports(tmp_path):
         if line.startswith("submit "):
             key, script, logs, parents, *_ = shlex.split(line)[1:]
             calls[Path(script).stem] = (key, logs, parents.split())
-    initial_key, initial_logs, initial_parents = calls["initial_noise_round_000"]
-    assert initial_parents == []
-    assert initial_logs == "round_000/initial_noise"
-    assert initial_key in calls["mbhb_fit_round_000"][2]
-
-
-def test_no_initial_noise_by_default(tmp_path):
-    workflow = build_workflow_graph(
-        _config({"signal-arg": "--noise-file"}), workflow_dir=str(tmp_path)
-    )
-    assert not any(node.name.startswith("initial_noise") for node in workflow.nodes)
+    key0, logs0, parents0 = calls["noise_round_000"]
+    assert parents0 == []
+    assert logs0 == "round_000/noise"
+    assert key0 in calls["mbhb_fit_round_000"][2]
+    assert calls["noise_round_001"][2] == [calls["combined_residual_round_000"][0]]
+    assert calls["noise_final"][1] == "final/noise_final"
