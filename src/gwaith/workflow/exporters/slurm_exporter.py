@@ -292,10 +292,13 @@ def _log_dir(script: Path) -> Path:
 
     ``round_NNN/scripts/<node>_round_NNN.sh`` logs to ``round_NNN/<stream>``
     for stream fits and input preparation, otherwise ``round_NNN/<stage>``;
-    final scripts log to ``final/<name>``.
+    final scripts log to ``final/<name>``. Plotting jobs log to the directory
+    of the stream they plot.
     """
     name = _ROUND_SUFFIX.sub("", script.stem)
     name = re.sub(r"_fit$", "", name)
+    # Plotting jobs log with the stream they plot.
+    name = re.sub(r"_plotting(_final|_all_rounds)?$", "", name)
     match = re.fullmatch(r"prepare_(.+)_input", name)
     if match:
         name = match.group(1)

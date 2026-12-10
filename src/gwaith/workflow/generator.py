@@ -570,7 +570,10 @@ def build_workflow_graph(
 
         No node uses its output, so it never delays or blocks the fit.
         """
-        label = "final" if round_index is None else _round_tag(round_index)
+        if stage == "final":
+            label = "all_rounds"
+        else:
+            label = "final" if round_index is None else _round_tag(round_index)
         node_uid = make_node_uid(stream_uid, round_index, f"plotting_{stage}")
         node = GwaithNode(
             uid=node_uid,
@@ -628,7 +631,7 @@ def build_workflow_graph(
             if "round" in cfg["noise"]["plotting"]:
                 plotting_nodes.append(add_plotting_node(
                     "noise", "round", cfg["noise"]["plotting"]["round"], round_index,
-                    noise_inputs, Path(files[noise_uid].local_path).parent / "noise_plots",
+                    noise_inputs, round_dir / "noise" / "plots",
                 ))
             if round_index == 0 and cfg["noise"]["initial"]:
                 fit_noise_uid = noise_uid
@@ -932,7 +935,7 @@ def build_workflow_graph(
         if "round" in cfg["noise"]["plotting"]:
             add_plotting_node(
                 "noise", "round", cfg["noise"]["plotting"]["round"], None,
-                final_noise_inputs, target_dir / "final" / "noise_plots",
+                final_noise_inputs, target_dir / "final" / "noise" / "plots",
             )
 
     # Final plotting nodes see every round's outputs of their stream, in round
@@ -946,7 +949,7 @@ def build_workflow_graph(
             add_plotting_node(
                 stream_uid, "final", spec, None,
                 [pair for inputs in rounds_inputs for pair in inputs],
-                target_dir / "final" / stream_uid / "plots",
+                target_dir / "final" / stream_uid / "all_rounds_plots",
             )
 
     workflow = GwaithWorkflow(

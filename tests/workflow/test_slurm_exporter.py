@@ -101,3 +101,6 @@ def test_log_dir_names():
     assert _log_dir(Path("round_000/scripts/prepare_mbhb_1_input_round_000.sh")) == Path(
         "round_000/mbhb_1")
     assert _log_dir(Path("round_000/scripts/noise_round_000.sh")) == Path("round_000/noise")
+    assert _log_dir(Path("round_001/scripts/noise_plotting_round_001.sh")) == Path("round_001/noise")
+    assert _log_dir(Path("round_001/scripts/mbhb_3_plotting_round_001.sh")) == Path("round_001/mbhb_3")
+    assert _log_dir(Path("final/scripts/mbhb_3_plotting_all_rounds.sh")) == Path("final/mbhb_3")

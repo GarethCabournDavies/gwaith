@@ -10,10 +10,10 @@ from gwaith.workflow.exporters.slurm_exporter import GwaithSlurmExporter
 from gwaith.workflow.generator import build_workflow_graph
 
 
-def _config(mbhb_plotting=None, noise_plots=None):
+def _config(mbhb_plotting=None, noise_plotting=None):
     noise = {"signal-arg": "noise-file"}
-    if noise_plots:
-        noise["plotting"] = noise_plots
+    if noise_plotting:
+        noise["plotting"] = noise_plotting
     mbhb = {"options": {}}
     if mbhb_plotting:
         mbhb["plotting"] = mbhb_plotting
@@ -37,7 +37,7 @@ def test_round_and_final_plotting(tmp_path):
     workflow = build_workflow_graph(_config(
         mbhb_plotting={"round": {"executable": "mbhb_plot", "options": {"dpi": 80}},
                           "final": {"executable": "mbhb_plot_all"}},
-        noise_plots={"round": {"executable": "noise_plot"},
+        noise_plotting={"round": {"executable": "noise_plot"},
                            "final": {"executable": "noise_plot_all"}},
     ), workflow_dir=str(tmp_path))
     nodes = _plotting(workflow)
@@ -58,7 +58,12 @@ def test_round_and_final_plotting(tmp_path):
     assert _arg(final.command, "--params") == [
         str(tmp_path / f"round_{r:03d}/mbhb/likelihood.yaml") for r in range(3)]
 
+    assert _arg(final.command, "--output-dir") == [str(tmp_path / "final/mbhb/all_rounds_plots")]
     noise_0 = nodes["node_noise_r000_plotting_round"]
+    assert _arg(noise_0.command, "--output-dir") == [str(tmp_path / "round_000/noise/plots")]
+    # Script names, and so log and script files, are unique.
+    names = [n.name for n in workflow.nodes]
+    assert len(names) == len(set(names))
     assert _arg(noise_0.command, "--data") == ["/data/input.hdf"]
     assert "node_noise_final_plotting_round" in nodes
     noise_final = nodes["node_noise_final_plotting_final"]
