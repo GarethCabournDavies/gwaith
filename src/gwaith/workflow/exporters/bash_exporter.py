@@ -353,13 +353,15 @@ class GwaithBashExporter(GwaithExporter):
                 if entry["noise_node"]:
                     add(entry["noise_node"], node_scripts[entry["noise_node"]])
                 for node_uid in [*entry["fit_nodes"], *entry["prep_nodes"],
-                                 entry["combined_residual_node"]]:
+                                 entry["combined_residual_node"],
+                                 *entry.get("plotting_nodes", [])]:
                     add(node_uid, node_scripts[node_uid])
 
             # Nodes outside the rounds, such as the final noise estimate.
             listed = {uid for entry in workflow_graph.round_entries
                       for uid in [entry["noise_node"], *entry["fit_nodes"],
-                                  *entry["prep_nodes"], entry["combined_residual_node"]]}
+                                  *entry["prep_nodes"], entry["combined_residual_node"],
+                                  *entry.get("plotting_nodes", [])]}
             for node in workflow_graph.nodes:
                 if node.uid not in listed:
                     add(node.uid, node_scripts[node.uid])

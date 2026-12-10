@@ -311,6 +311,9 @@ def _parse_config(
                 "resources": dict(section_cfg.get("resources", {}) or {}),
                 "options": options,
                 "outputs": _normalise_stream_outputs(section_cfg, options),
+                "plotting": _plotting_options(
+                    section_cfg.get("plotting"), section_name
+                ),
                 "initial_prior": options.get("prior-file")
                 or options.get("priors")
                 or options.get("init-params"),
@@ -350,6 +353,7 @@ def _parse_config(
             # that submits its own jobs (see GwaithNode.subworkflow); None
             # runs it in-job.
             "subworkflow": _subworkflow_options(noise_cfg.get("subworkflow")),
+            "plotting": _plotting_options(noise_cfg.get("plotting"), "noise"),
             # Round-0 signal fits wait for and use round 0's noise estimate
             # (fitted on the input data); otherwise they get none.
             "initial": bool(noise_cfg.get("initial", False)),
@@ -362,6 +366,31 @@ def _parse_config(
             ),
         },
     }
+
+
+def _plotting_options(raw: Any, where: str) -> dict[str, dict[str, Any]]:
+    """Normalise a section's ``plotting`` entry.
+
+    ``plotting`` may hold ``round`` (run after each of the section's nodes)
+    and ``final`` (run once, on every round's outputs), each with an
+    ``executable`` and optional ``options`` and ``resources``.
+    """
+    if not raw:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where}.plotting must be a mapping")
+    parsed = {}
+    for stage, entry in raw.items():
+        if stage not in ("round", "final"):
+            raise ValueError(f"{where}.plotting.{stage}: expected 'round' or 'final'")
+        if not isinstance(entry, dict) or not entry.get("executable"):
+            raise ValueError(f"{where}.plotting.{stage} needs an executable")
+        parsed[stage] = {
+            "executable": str(entry["executable"]),
+            "options": dict(entry.get("options", {}) or {}),
+            "resources": dict(entry.get("resources", {}) or {}),
+        }
+    return parsed
 
 
 def _subworkflow_options(raw: Any) -> dict[str, Any] | None:
@@ -529,6 +558,41 @@ def build_workflow_graph(
         logger.debug("Noise node %s fits %s", node_uid, data_uid)
         return noise_uid
 
+    def add_plotting_node(
+        stream_uid: str,
+        stage: str,
+        spec: dict[str, Any],
+        round_index: int | None,
+        input_args: list[tuple[str, str]],
+        output_dir: Path,
+    ) -> str:
+        """Add a plotting node reading files *input_args* ((flag, uid) pairs).
+
+        No node uses its output, so it never delays or blocks the fit.
+        """
+        label = "final" if round_index is None else _round_tag(round_index)
+        node_uid = make_node_uid(stream_uid, round_index, f"plotting_{stage}")
+        node = GwaithNode(
+            uid=node_uid,
+            round_index=round_index,
+            stream_uid=stream_uid,
+            name=f"{stream_uid}_plotting_{label}",
+            resources=spec["resources"],
+        )
+        command = [spec["executable"]]
+        for flag, uid in input_args:
+            node.uses.append(uid)
+            command.extend([f"--{flag}", files[uid].local_path])
+        command.extend(_build_cli_args(spec["options"]))
+        command.extend(["--output-dir", str(output_dir)])
+        node.command = command
+        register_node(nodes, files, node)
+        streams[stream_uid].nodes.append(node_uid)
+        logger.debug("Plotting node %s reads %s", node_uid, input_args)
+        return node_uid
+
+    plotting_inputs_by_stream: dict[str, list[list[tuple[str, str]]]] = {}
+
     # Data the next noise node fits: the input data before round 0, then the
     # residual left after each round's signal fits.
     noise_data_uid = original_data_uid
@@ -539,6 +603,7 @@ def build_workflow_graph(
         active_fit_nodes: list[str] = []
         prep_nodes: list[str] = []
         active_stream_uids: list[str] = []
+        plotting_nodes: list[str] = []
 
         # Round r's noise fits the residual of round r-1 (the input data in
         # round 0), so it runs alongside round r's signal fits, which use the
@@ -558,6 +623,13 @@ def build_workflow_graph(
                     round_index, noise_data_uid, round_dir / "noise.hdf"
                 )
             noise_node_uid = files[noise_uid].produced_by
+            noise_inputs = [("noise-file", noise_uid), ("data", noise_data_uid)]
+            plotting_inputs_by_stream.setdefault("noise", []).append(noise_inputs)
+            if "round" in cfg["noise"]["plotting"]:
+                plotting_nodes.append(add_plotting_node(
+                    "noise", "round", cfg["noise"]["plotting"]["round"], round_index,
+                    noise_inputs, Path(files[noise_uid].local_path).parent / "noise_plots",
+                ))
             if round_index == 0 and cfg["noise"]["initial"]:
                 fit_noise_uid = noise_uid
             final_noise_uid = noise_uid
@@ -698,6 +770,17 @@ def build_workflow_graph(
             prior_uid_by_stream_round[stream_uid][round_index] = likelihood_uid
             latest_params_by_stream[stream_uid] = likelihood_uid
 
+            # Plotting nodes read the fit's run directory through its outputs.
+            fit_inputs = [("params", likelihood_uid)] + [
+                ("output", uid) for uid in produced_output_uids
+            ]
+            plotting_inputs_by_stream.setdefault(stream_uid, []).append(fit_inputs)
+            if "round" in stream_cfg["plotting"]:
+                plotting_nodes.append(add_plotting_node(
+                    stream_uid, "round", stream_cfg["plotting"]["round"], round_index,
+                    fit_inputs, stream_dir / "plots",
+                ))
+
         residual_uid = make_file_uid("central", round_index, "combined_residual")
         residual_path = str(round_dir / "combined_residual.hdf")
         residual_node_uid = make_node_uid("central", round_index, "combined_residual")
@@ -836,6 +919,7 @@ def build_workflow_graph(
                 "combined_residual_node": residual_node_uid,
                 "combined_residual_file": residual_uid,
                 "noise_node": noise_node_uid,
+                "plotting_nodes": plotting_nodes,
             }
         )
 
@@ -843,6 +927,27 @@ def build_workflow_graph(
         # The final noise estimate fits the residual after the last round's
         # signal fits; it runs alongside the final consolidation.
         final_noise_uid = add_noise_node(None, final_residual_uid, target_dir / "final" / "noise.hdf")
+        final_noise_inputs = [("noise-file", final_noise_uid), ("data", final_residual_uid)]
+        plotting_inputs_by_stream.setdefault("noise", []).append(final_noise_inputs)
+        if "round" in cfg["noise"]["plotting"]:
+            add_plotting_node(
+                "noise", "round", cfg["noise"]["plotting"]["round"], None,
+                final_noise_inputs, target_dir / "final" / "noise_plots",
+            )
+
+    # Final plotting nodes see every round's outputs of their stream, in round
+    # order, and run once the last of them exists.
+    final_specs = {s["uid"]: s["plotting"].get("final") for s in cfg["signal_streams"]}
+    if cfg["noise"]["enabled"]:
+        final_specs["noise"] = cfg["noise"]["plotting"].get("final")
+    for stream_uid, spec in final_specs.items():
+        rounds_inputs = plotting_inputs_by_stream.get(stream_uid)
+        if spec and rounds_inputs:
+            add_plotting_node(
+                stream_uid, "final", spec, None,
+                [pair for inputs in rounds_inputs for pair in inputs],
+                target_dir / "final" / stream_uid / "plots",
+            )
 
     workflow = GwaithWorkflow(
         cp=config_parser,
