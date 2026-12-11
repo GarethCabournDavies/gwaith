@@ -10,13 +10,13 @@ from gwaith.workflow.generator import build_workflow_graph
 from gwaith.workflow.status import SlurmJob, node_statuses, render
 
 
-def _export(tmp_path, rounds=2):
+def _export(tmp_path, rounds=2, noise=None):
     config = SimpleNamespace(
         data={
             "workflow": {"rounds": rounds, "data": "/data/input.hdf"},
             "executables": {"mbhb": "fit_mbhb", "noise": "fit_noise"},
             "mbhb": {"options": {}},
-            "noise": {},
+            "noise": noise or {},
         }
     )
     workflow = build_workflow_graph(config, workflow_dir=str(tmp_path))
@@ -233,3 +233,22 @@ def test_cli_prints_check_time(tmp_path, capsys):
     assert workflow_status.main([str(tmp_path), "--summary"]) == 0
     last = capsys.readouterr().out.strip().splitlines()[-1]
     assert re.search(r"\|  \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$", last)
+
+
+def test_initial_round_runs_and_reports_first(tmp_path):
+    scripts = _export(tmp_path, noise={"signal-arg": "noise-file", "initial": True})
+    assert scripts["noise_initial"].parent == tmp_path / "initial" / "scripts"
+    Path(f"{scripts['noise_initial']}.running").touch()
+    statuses, rounds = node_statuses(tmp_path)
+    text = render(statuses, rounds)
+    # Only the initial round is listed until it finishes.
+    assert "noise_initial" in text and "mbhb_fit_round_000" not in text
+    assert "Initial round" in text
+    assert [line.split()[0] for line in text.splitlines()
+            if line.startswith(("initial", "000", "final"))][:2] == ["initial", "000"]
+    Path(f"{scripts['noise_initial']}.running").unlink()
+    Path(f"{scripts['noise_initial']}.done").touch()
+    Path(f"{scripts['mbhb_fit_round_000']}.running").touch()
+    statuses, rounds = node_statuses(tmp_path)
+    text = render(statuses, rounds)
+    assert "Round 1 of 2" in text and "mbhb_fit_round_000" in text

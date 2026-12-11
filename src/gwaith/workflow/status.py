@@ -28,6 +28,8 @@ from pathlib import Path
 
 import yaml
 
+from .helpers import INITIAL_ROUND
+
 logger = logging.getLogger("gwaith.workflow.status")
 
 UNSUBMITTED = "UNSUB"
@@ -95,7 +97,11 @@ class NodeStatus:
 
     @property
     def round_label(self) -> str:
-        return "final" if self.round_index is None else f"{self.round_index:03d}"
+        if self.round_index is None:
+            return "final"
+        if self.round_index == INITIAL_ROUND:
+            return "initial"
+        return f"{self.round_index:03d}"
 
 
 def workflow_nodes(workflow_dir: Path) -> tuple[list[tuple[str, int | None, Path]], int]:
@@ -120,6 +126,9 @@ def workflow_nodes(workflow_dir: Path) -> tuple[list[tuple[str, int | None, Path
             round_index = int(script.parent.parent.name.split("_")[-1])
             rounds = max(rounds, round_index + 1)
             nodes.append((script.stem, round_index, script))
+        for script in sorted(workflow_dir.glob("initial/scripts/*.sh")):
+            if not script.stem.endswith("_finish"):
+                nodes.append((script.stem, INITIAL_ROUND, script))
         for script in sorted(workflow_dir.glob("final/scripts/*.sh")):
             nodes.append((script.stem, None, script))
     return nodes, rounds
@@ -302,8 +311,11 @@ def node_statuses(
 
 
 def current_round(statuses: list[NodeStatus], rounds: int) -> int:
-    """Return the 1-based round in progress (the first round not finished)."""
-    for round_index in range(rounds):
+    """Return the 1-based round in progress (the first round not finished).
+
+    0 means the initial round is in progress.
+    """
+    for round_index in (INITIAL_ROUND, *range(rounds)):
         if any(s.state != DONE for s in statuses if s.round_index == round_index):
             return round_index + 1
     return rounds
@@ -312,9 +324,10 @@ def current_round(statuses: list[NodeStatus], rounds: int) -> int:
 def active_round(statuses: list[NodeStatus], rounds: int) -> int | None:
     """Return the 0-based index of the first unfinished round.
 
-    ``None`` means every round is finished, so the final nodes are active.
+    ``None`` means every round is finished, so the final nodes are active;
+    ``INITIAL_ROUND`` that the initial round is.
     """
-    for round_index in range(rounds):
+    for round_index in (INITIAL_ROUND, *range(rounds)):
         if any(s.state != DONE for s in statuses if s.round_index == round_index):
             return round_index
     return None
@@ -402,7 +415,7 @@ def render(
         lines += _table(["JOBID", "NODE", "SLURM", "ELAPSED", "ROUND", "NAME"], rows)
         lines.append("")
 
-    labels = [f"{i:03d}" for i in range(rounds)] + ["final"]
+    labels = ["initial"] + [f"{i:03d}" for i in range(rounds)] + ["final"]
     summary = []
     for label in labels:
         group = [s for s in statuses if s.round_label == label]
@@ -415,7 +428,9 @@ def render(
     summary.append(["TOTAL", *map(str, totals), f"{percent:.1f}"])
     lines += _table(["ROUND", *STATES, "%DONE"], summary)
     lines.append("")
-    lines.append(f"Round {current_round(statuses, rounds)} of {rounds}  |  "
+    round_now = current_round(statuses, rounds)
+    round_text = "Initial round" if round_now == 0 else f"Round {round_now} of {rounds}"
+    lines.append(f"{round_text}  |  "
                  f"{totals[3]} of {len(statuses)} nodes done ({percent:.1f}%)  |  "
                  f"Workflow: {workflow_state(statuses)}"
                  + (f"  |  {checked_at}" if checked_at else ""))

@@ -35,7 +35,7 @@ from .exporter import GwaithExportResult
 
 logger = logging.getLogger("gwaith.workflow.exporters.slurm")
 
-_ROUND_SUFFIX = re.compile(r"_round_\d+$")
+_ROUND_SUFFIX = re.compile(r"_(round_\d+|initial)$")
 
 # Node resource keys mapped to sbatch options.
 _RESOURCE_OPTIONS = {
@@ -293,11 +293,9 @@ def _log_dir(script: Path) -> Path:
     ``round_NNN/scripts/<node>_round_NNN.sh`` logs to ``round_NNN/<stream>``
     for stream fits and input preparation, otherwise ``round_NNN/<stage>``;
     final scripts log to ``final/<name>``. Plotting jobs log to the directory
-    of the stream they plot. The initial noise estimate and its plots log to
-    ``initial/noise``.
+    of the stream they plot. The initial round's scripts, in
+    ``initial/scripts``, log to ``initial/<stream>`` alike.
     """
-    if script.stem in ("initial_noise", "noise_plotting_initial"):
-        return script.parent.parent.parent / "initial" / "noise"
     name = _ROUND_SUFFIX.sub("", script.stem)
     name = re.sub(r"_fit$", "", name)
     # Plotting jobs log with the stream they plot.

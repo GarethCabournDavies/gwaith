@@ -9,10 +9,10 @@ from typing import Any
 
 import yaml
 
+from ..helpers import round_tag
 from ..types import GwaithFile, GwaithNode, GwaithStream, GwaithWorkflow
 from .exporter import GwaithExporter, GwaithExportResult
 
-_ROUND_TAG_TEMPLATE = "round_{round_index:03d}"
 _DEFAULT_DATASET = "data"
 _DEFAULT_SIGNAL_DATASET = "signal"
 _DEFAULT_PSD_DATASET = "psd"
@@ -111,7 +111,7 @@ def _safe_name(value: str) -> str:
 
 
 def _round_tag(round_index: int) -> str:
-    return _ROUND_TAG_TEMPLATE.format(round_index=int(round_index))
+    return round_tag(round_index)
 
 
 _STATE_MARKERS = r"""# Node state markers, read by gwaith_status whichever runner executes this
@@ -355,7 +355,9 @@ class GwaithBashExporter(GwaithExporter):
                 for node_uid in [*entry["fit_nodes"], *entry["prep_nodes"],
                                  entry["combined_residual_node"],
                                  *entry.get("plotting_nodes", [])]:
-                    add(node_uid, node_scripts[node_uid])
+                    # The initial round has no combined residual.
+                    if node_uid:
+                        add(node_uid, node_scripts[node_uid])
 
             # Nodes outside the rounds, such as the final noise estimate.
             listed = {uid for entry in workflow_graph.round_entries

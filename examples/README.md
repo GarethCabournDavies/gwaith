@@ -78,9 +78,11 @@ alongside that round's signal fits rather than after them:
   signal fits.
 - With `noise.signal-arg` set, the round-`r` signal fits receive
   `noise_round_<r-1>`. Round-0 fits receive no noise file unless
-  `noise.initial: true`, in which case they wait for and use round 0's
-  estimate, which is then named `initial_noise_round_000` (output
-  `round_000/initial_noise.hdf`).
+  `noise.initial: true`. That adds an initial round before round 0, whose
+  `noise_initial` (script `initial/scripts/noise_initial.sh`, output
+  `initial/noise.hdf`) fits the input data in place of `noise_round_000`;
+  round-0 fits wait for and use it, and `gwaith_status` reports it as round
+  `initial`.
 - `noise_final` (written to `final/noise.hdf`) fits the residual after the
   last round and is the workflow's final noise estimate.
 

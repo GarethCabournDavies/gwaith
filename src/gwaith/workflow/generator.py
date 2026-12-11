@@ -8,14 +8,15 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from .helpers import make_file_uid, make_node_uid, register_file, register_node
+from .helpers import (
+    INITIAL_ROUND, make_file_uid, make_node_uid, register_file, register_node, round_tag,
+)
 from .types import GwaithFile, GwaithNode, GwaithStream, GwaithWorkflow
 
 logger = logging.getLogger("gwaith.workflow.generator")
 
 _GLOBAL_SECTIONS = {"workflow", "executables", "default_resources", "slurm"}
 _INFRA_SECTIONS = {"processor", "subtraction", "noise"}
-_ROUND_TAG_TEMPLATE = "round_{round_index:03d}"
 _DEFAULT_DATASET = "data"
 _DEFAULT_SIGNAL_DATASET = "signal"
 _DEFAULT_PSD_DATASET = "psd"
@@ -26,7 +27,7 @@ def _safe_name(value: str) -> str:
 
 
 def _round_tag(round_index: int) -> str:
-    return _ROUND_TAG_TEMPLATE.format(round_index=int(round_index))
+    return round_tag(round_index)
 
 
 def _as_path(value: str | Path) -> str:
@@ -565,17 +566,14 @@ def build_workflow_graph(
         round_index: int | None,
         input_args: list[tuple[str, str]],
         output_dir: Path,
-        label: str | None = None,
     ) -> str:
         """Add a plotting node reading files *input_args* ((flag, uid) pairs).
 
         No node uses its output, so it never delays or blocks the fit.
-        *label* names the node (``<stream>_plotting_<label>``); by default
-        ``all_rounds`` for the final stage, else the round tag or ``final``.
         """
-        if label is None and stage == "final":
+        if stage == "final":
             label = "all_rounds"
-        elif label is None:
+        else:
             label = "final" if round_index is None else _round_tag(round_index)
         node_uid = make_node_uid(stream_uid, round_index, f"plotting_{stage}")
         node = GwaithNode(
@@ -603,6 +601,33 @@ def build_workflow_graph(
     # residual left after each round's signal fits.
     noise_data_uid = original_data_uid
 
+    # With noise.initial, an initial round before round 0 fits the noise of
+    # the input data, which round 0's fits use.
+    initial_noise_uid: str | None = None
+    if cfg["noise"]["enabled"] and cfg["noise"]["initial"]:
+        initial_noise_uid = add_noise_node(
+            INITIAL_ROUND, noise_data_uid, target_dir / "initial" / "noise.hdf"
+        )
+        noise_inputs = [("noise-file", initial_noise_uid), ("data", noise_data_uid)]
+        plotting_inputs_by_stream.setdefault("noise", []).append(noise_inputs)
+        initial_plotting = []
+        if "round" in cfg["noise"]["plotting"]:
+            initial_plotting.append(add_plotting_node(
+                "noise", "round", cfg["noise"]["plotting"]["round"], INITIAL_ROUND,
+                noise_inputs, target_dir / "initial" / "noise" / "plots",
+            ))
+        round_entries.append({
+            "round": INITIAL_ROUND,
+            "active_streams": [],
+            "fit_nodes": [],
+            "prep_nodes": [],
+            "combined_residual_node": None,
+            "combined_residual_file": None,
+            "noise_node": files[initial_noise_uid].produced_by,
+            "plotting_nodes": initial_plotting,
+        })
+        final_noise_uid = initial_noise_uid
+
     for round_index in range(cfg["rounds"]):
         round_tag = _round_tag(round_index)
         round_dir = target_dir / round_tag
@@ -613,36 +638,20 @@ def build_workflow_graph(
 
         # Round r's noise fits the residual of round r-1 (the input data in
         # round 0), so it runs alongside round r's signal fits, which use the
-        # noise from round r-1. With noise.initial, round-0 fits wait for and
-        # use round 0's noise.
+        # noise from round r-1. With noise.initial, the initial round's
+        # estimate stands in for round 0's and round-0 fits wait for it.
         noise_node_uid: str | None = None
         fit_noise_uid = final_noise_uid
-        if cfg["noise"]["enabled"]:
-            initial = round_index == 0 and cfg["noise"]["initial"]
-            if initial:
-                # Round-0 fits need this estimate before they start. It is
-                # fitted before any round, so its files live in initial/
-                # rather than in round 0's directory.
-                noise_uid = add_noise_node(
-                    0, noise_data_uid, target_dir / "initial" / "noise.hdf",
-                    name="initial_noise",
-                )
-            else:
-                noise_uid = add_noise_node(
-                    round_index, noise_data_uid, round_dir / "noise.hdf"
-                )
+        if cfg["noise"]["enabled"] and not (round_index == 0 and initial_noise_uid):
+            noise_uid = add_noise_node(round_index, noise_data_uid, round_dir / "noise.hdf")
             noise_node_uid = files[noise_uid].produced_by
             noise_inputs = [("noise-file", noise_uid), ("data", noise_data_uid)]
             plotting_inputs_by_stream.setdefault("noise", []).append(noise_inputs)
             if "round" in cfg["noise"]["plotting"]:
                 plotting_nodes.append(add_plotting_node(
                     "noise", "round", cfg["noise"]["plotting"]["round"], round_index,
-                    noise_inputs,
-                    (target_dir / "initial" if initial else round_dir) / "noise" / "plots",
-                    label="initial" if initial else None,
+                    noise_inputs, round_dir / "noise" / "plots",
                 ))
-            if round_index == 0 and cfg["noise"]["initial"]:
-                fit_noise_uid = noise_uid
             final_noise_uid = noise_uid
 
         for stream_cfg in cfg["signal_streams"]:
