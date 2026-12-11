@@ -565,14 +565,17 @@ def build_workflow_graph(
         round_index: int | None,
         input_args: list[tuple[str, str]],
         output_dir: Path,
+        label: str | None = None,
     ) -> str:
         """Add a plotting node reading files *input_args* ((flag, uid) pairs).
 
         No node uses its output, so it never delays or blocks the fit.
+        *label* names the node (``<stream>_plotting_<label>``); by default
+        ``all_rounds`` for the final stage, else the round tag or ``final``.
         """
-        if stage == "final":
+        if label is None and stage == "final":
             label = "all_rounds"
-        else:
+        elif label is None:
             label = "final" if round_index is None else _round_tag(round_index)
         node_uid = make_node_uid(stream_uid, round_index, f"plotting_{stage}")
         node = GwaithNode(
@@ -615,11 +618,14 @@ def build_workflow_graph(
         noise_node_uid: str | None = None
         fit_noise_uid = final_noise_uid
         if cfg["noise"]["enabled"]:
-            if round_index == 0 and cfg["noise"]["initial"]:
-                # Round-0 fits need this estimate before they start.
+            initial = round_index == 0 and cfg["noise"]["initial"]
+            if initial:
+                # Round-0 fits need this estimate before they start. It is
+                # fitted before any round, so its files live in initial/
+                # rather than in round 0's directory.
                 noise_uid = add_noise_node(
-                    0, noise_data_uid, round_dir / "initial_noise.hdf",
-                    name=f"initial_noise_{round_tag}",
+                    0, noise_data_uid, target_dir / "initial" / "noise.hdf",
+                    name="initial_noise",
                 )
             else:
                 noise_uid = add_noise_node(
@@ -631,7 +637,9 @@ def build_workflow_graph(
             if "round" in cfg["noise"]["plotting"]:
                 plotting_nodes.append(add_plotting_node(
                     "noise", "round", cfg["noise"]["plotting"]["round"], round_index,
-                    noise_inputs, round_dir / "noise" / "plots",
+                    noise_inputs,
+                    (target_dir / "initial" if initial else round_dir) / "noise" / "plots",
+                    label="initial" if initial else None,
                 ))
             if round_index == 0 and cfg["noise"]["initial"]:
                 fit_noise_uid = noise_uid

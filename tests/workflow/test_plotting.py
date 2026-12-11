@@ -99,3 +99,19 @@ def test_slurm_plotting_depend_on_their_fit_only(tmp_path):
     # The next round's jobs do not wait for plotting.
     diag_key = calls["mbhb_plotting_round_000"][0]
     assert not any(diag_key in parents for _, parents in calls.values())
+
+
+def test_initial_noise_plotting_lives_in_initial(tmp_path):
+    config = _config(noise_plotting={"round": {"executable": "noise_plot"}})
+    config.data["noise"]["initial"] = True
+    workflow = build_workflow_graph(config, workflow_dir=str(tmp_path))
+    initial = _plotting(workflow)["node_noise_r000_plotting_round"]
+    assert initial.name == "noise_plotting_initial"
+    assert _arg(initial.command, "--noise-file") == [str(tmp_path / "initial/noise.hdf")]
+    assert _arg(initial.command, "--output-dir") == [str(tmp_path / "initial/noise/plots")]
+    result = GwaithSlurmExporter().export(workflow, tmp_path)
+    logs = {shlex.split(line)[2].rsplit("/", 1)[-1]: shlex.split(line)[3]
+            for line in open(result.master_script).read().splitlines()
+            if line.startswith("submit ")}
+    assert logs["noise_plotting_initial.sh"] == "initial/noise"
+    assert logs["initial_noise.sh"] == "initial/noise"

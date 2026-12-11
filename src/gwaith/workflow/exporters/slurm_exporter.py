@@ -293,8 +293,11 @@ def _log_dir(script: Path) -> Path:
     ``round_NNN/scripts/<node>_round_NNN.sh`` logs to ``round_NNN/<stream>``
     for stream fits and input preparation, otherwise ``round_NNN/<stage>``;
     final scripts log to ``final/<name>``. Plotting jobs log to the directory
-    of the stream they plot.
+    of the stream they plot. The initial noise estimate and its plots log to
+    ``initial/noise``.
     """
+    if script.stem in ("initial_noise", "noise_plotting_initial"):
+        return script.parent.parent.parent / "initial" / "noise"
     name = _ROUND_SUFFIX.sub("", script.stem)
     name = re.sub(r"_fit$", "", name)
     # Plotting jobs log with the stream they plot.
